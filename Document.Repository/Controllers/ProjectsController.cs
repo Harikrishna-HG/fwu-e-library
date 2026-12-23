@@ -1,62 +1,59 @@
-﻿using Microsoft.AspNetCore.Mvc;
+using Document.Repository.Data;
+using Document.Repository.Models.Entities;
+using Document.Repository.Services;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.EntityFrameworkCore;
-using Document.Repository.Models.Entities;
-using Document.Repository.Data;
-using Document.Repository.Services;
-using System.Xml.Linq;
-using Microsoft.AspNetCore.Authorization;
-using System.Security.Claims;
 
 namespace Document.Repository.Controllers
 {
-
     public class ProjectsController : Controller
     {
-        private readonly ApplicationDbContext _context;
+        private const string StaffRoles = "Admin,CollegeAdmin,SuperAdmin";
+        private const string StaffAndStudentRoles = "Student,Admin,CollegeAdmin,SuperAdmin";
 
+        private readonly ApplicationDbContext _context;
         private readonly IFileService _fileService;
-        public ProjectsController(ApplicationDbContext context, IFileService fileService)
+        private readonly ICollegeScopeProvider _scopeProvider;
+        private readonly UserManager<ApplicationUser> _userManager;
+
+        public ProjectsController(
+            ApplicationDbContext context,
+            IFileService fileService,
+            ICollegeScopeProvider scopeProvider,
+            UserManager<ApplicationUser> userManager)
         {
             _context = context;
             _fileService = fileService;
+            _scopeProvider = scopeProvider;
+            _userManager = userManager;
         }
 
         [HttpPost]
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
+        [Authorize(Roles = StaffRoles)]
         public async Task<IActionResult> ChangeStatus(int id, ProjectStatus status)
         {
-            var project = await _context.Projects
-                .Include(p => p.Documents)
-                .FirstOrDefaultAsync(p => p.Id == id);
+            if (!Enum.IsDefined(status))
+            {
+                return BadRequest();
+            }
 
+            var project = await (await AccessibleProjectsAsync()).FirstOrDefaultAsync(p => p.Id == id);
             if (project == null)
             {
                 return NotFound();
             }
 
-            // Update the project status
             project.Status = status;
-
-            // Update the status of all related documents (if needed)
-            if (project.Documents != null && project.Documents.Any())
-            {
-                foreach (var document in project.Documents)
-                {
-                    // If you have a status field in the Document entity, update it here
-                    // document.Status = status; (if applicable)
-                }
-            }
-
-            _context.Update(project);
             await _context.SaveChangesAsync();
 
             return RedirectToAction(nameof(Index));
         }
 
-
         // GET: Projects
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
+        [Authorize(Roles = StaffRoles)]
         public async Task<IActionResult> Index(string searchString, string sortOrder)
         {
             ViewData["CurrentFilter"] = searchString;
@@ -64,12 +61,10 @@ namespace Document.Repository.Controllers
             ViewData["DateSortParam"] = sortOrder == "Date" ? "date_desc" : "Date";
             ViewData["CurrentSort"] = sortOrder;
 
-
-            var projectsQuery = _context.Projects
+            var projectsQuery = (await AccessibleProjectsAsync())
                 .Include(p => p.Student)
                 .Include(p => p.Tags)
-                .AsNoTracking()
-                .AsQueryable();
+                .AsNoTracking();
 
             if (!string.IsNullOrEmpty(searchString))
             {
@@ -78,7 +73,6 @@ namespace Document.Repository.Controllers
                     p.Abstract.Contains(searchString));
             }
 
-            // Sorting logic
             projectsQuery = sortOrder switch
             {
                 "title_desc" => projectsQuery.OrderByDescending(p => p.Title),
@@ -87,395 +81,327 @@ namespace Document.Repository.Controllers
                 _ => projectsQuery.OrderBy(p => p.Title)
             };
 
-            var projects = await projectsQuery.ToListAsync();
-            return View(projects);
+            return View(await projectsQuery.ToListAsync());
         }
 
-
-
         // GET: Projects/Details/5
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
+        [Authorize(Roles = StaffRoles)]
         public async Task<IActionResult> Details(int? id)
         {
-            if (id == null)
-            {
-                return NotFound();
-            }
-
-            var project = await _context.Projects
+            var project = await (await AccessibleProjectsAsync())
                 .Include(p => p.Student)
-                .Include(d => d.Documents)
+                .Include(p => p.Documents)
                 .Include(p => p.Tags)
-                .FirstOrDefaultAsync(m => m.Id == id);
-            if (project == null)
-            {
-                return NotFound();
-            }
+                .FirstOrDefaultAsync(p => p.Id == id);
 
-            return View(project);
+            return project == null ? NotFound() : View(project);
         }
 
         // GET: Projects/Create
-        [Authorize(Roles = "Student,Admin,CollegeAdmin,SuperAdmin")]
-        public IActionResult Create()
+        [Authorize(Roles = StaffAndStudentRoles)]
+        public async Task<IActionResult> Create()
         {
-            ViewData["StudentId"] = new SelectList(_context.Students, "Id", "Name");
-            ViewBag.Tags = _context.Tags.Select(t => new
+            if (!User.IsStaff() && await CurrentStudentIdAsync() == null)
             {
-                t.Id,
-                t.Name
-            });
+                TempData["FlashError"] = "Complete your student profile before submitting a project.";
+                return RedirectToAction("Create", "Students");
+            }
+
+            await PopulateCreateListsAsync();
             return View();
         }
 
         // POST: Projects/Create
-        // To protect from overposting attacks, enable the specific properties you want to bind to.
-        // For more details, see http://go.microsoft.com/fwlink/?LinkId=317598.
         [HttpPost]
         [ValidateAntiForgeryToken]
-        [Authorize(Roles = "Student,Admin,CollegeAdmin,SuperAdmin")]
-        public async Task<IActionResult> Create([Bind("Id,Title,Abstract,StudentId,ThumbnailFile")] Project project, List<IFormFile> Documents, List<int> Tags)
+        [Authorize(Roles = StaffAndStudentRoles)]
+        public async Task<IActionResult> Create([Bind("Title,Abstract,StudentId,ThumbnailFile")] Project project, List<IFormFile> Documents, List<int> Tags)
         {
-            if (project.StudentId == 0 || !_context.Students.Any(c => c.Id == project.StudentId))
-            {
-                ModelState.AddModelError("StudentId", "Please select a valid Student.");
-            }
-            project.CreatedDate = DateTime.Now;
-            project.Status = ProjectStatus.Submitted;
+            await ResolveStudentAsync(project);
 
             if (ModelState.IsValid)
             {
-                string[] allowedExtensions = { ".jpg", ".jpeg", ".png" };
-
-                if (project.ThumbnailFile != null)
+                var upload = await SaveUploadsAsync(project.ThumbnailFile, Documents);
+                if (upload != null)
                 {
-                    try
-                    {
-                        project.Thumbnail = await _fileService.SaveFileAsync(project.ThumbnailFile, "uploads/thumbnails", allowedExtensions);
-                    }
-                    catch (ArgumentException ex)
-                    {
-                        ModelState.AddModelError("ThumbnailFile", ex.Message);
-                        ViewData["StudentId"] = new SelectList(_context.Students, "Id", "Name", project.StudentId);
-                        ViewBag.Tags = _context.Tags.Select(t => new
-                        {
-                            t.Id,
-                            t.Name
-                        }).ToList();
+                    project.CreatedDate = DateTime.Now;
+                    project.Status = ProjectStatus.Submitted;
+                    project.Thumbnail = upload.Thumbnail;
+                    project.Documents = upload.Documents;
+                    project.Tags = await _context.Tags.Where(t => Tags.Contains(t.Id)).ToListAsync();
 
-                        TempData["ErrorMessage"] = "Failed to upload the thumbnail. Please try again.";
+                    _context.Add(project);
+                    await SaveOrDiscardAsync(upload);
 
-                        return View(project);
-                    }
+                    TempData["SuccessMessage"] = "Project has been successfully submitted!";
+                    return RedirectToAction(nameof(Create));
                 }
-                _context.Add(project);
-                await _context.SaveChangesAsync();
-                // Handle Tags
-                if (Tags != null && Tags.Count > 0)
-                {
-                    var tagEntities = await _context.Tags
-                        .Where(t => Tags.Contains(t.Id))
-                        .ToListAsync();
-
-                    project.Tags = tagEntities;
-                    _context.Update(project);
-                    await _context.SaveChangesAsync();
-                }
-
-                if (Documents != null && Documents.Count > 0)
-                {
-                    var documentsToSave = new List<Models.Entities.Document>();
-                    string[] allowedDocExtensions = { ".pdf" };
-                    
-                    foreach (var file in Documents)
-                    {
-                        // Validate each document
-                        if (file.Length == 0)
-                        {
-                            ModelState.AddModelError("Documents", "One or more files are empty.");
-                            ViewData["StudentId"] = new SelectList(_context.Students, "Id", "Name", project.StudentId);
-                            ViewBag.Tags = _context.Tags.Select(t => new { t.Id, t.Name }).ToList();
-                            return View(project);
-                        }
-
-                        string fileExtension = Path.GetExtension(file.FileName).ToLower();
-                        if (!allowedDocExtensions.Contains(fileExtension))
-                        {
-                            ModelState.AddModelError("Documents", $"Invalid file type: {fileExtension}. Only PDF files are allowed.");
-                            ViewData["StudentId"] = new SelectList(_context.Students, "Id", "Name", project.StudentId);
-                            ViewBag.Tags = _context.Tags.Select(t => new { t.Id, t.Name }).ToList();
-                            return View(project);
-                        }
-
-                        try
-                        {
-                            string savedPath = await _fileService.SaveFileAsync(file, "uploads", allowedDocExtensions);
-                            documentsToSave.Add(new Models.Entities.Document
-                            {
-                                FileName = file.FileName, // Keep original name for display
-                                FileType = fileExtension,
-                                FilePath = savedPath, // Store relative path
-                                ProjectId = project.Id
-                            });
-                        }
-                        catch (ArgumentException ex)
-                        {
-                            ModelState.AddModelError("Documents", $"File upload failed: {ex.Message}");
-                            ViewData["StudentId"] = new SelectList(_context.Students, "Id", "Name", project.StudentId);
-                            ViewBag.Tags = _context.Tags.Select(t => new { t.Id, t.Name }).ToList();
-                            return View(project);
-                        }
-                    }
-                    _context.Documents.AddRange(documentsToSave);
-                    await _context.SaveChangesAsync();
-
-                }
-                TempData["SuccessMessage"] = "Project has been successfully submitted!";
-                return RedirectToAction(nameof(Create));
             }
-            ViewData["StudentId"] = new SelectList(_context.Students, "Id", "Name", project.StudentId);
-            ViewBag.Tags = _context.Tags.Select(t => new { t.Id, t.Name }).ToList();
-            TempData["ErrorMessage"] = "Failed to submit the project. Please check the form and try again.";
 
+            await PopulateCreateListsAsync(project.StudentId);
+            TempData["ErrorMessage"] = "Failed to submit the project. Please check the form and try again.";
             return View(project);
         }
 
         // GET: Projects/Edit/5
-        [Authorize(Roles = "Student,Admin,CollegeAdmin,SuperAdmin")]
+        [Authorize(Roles = StaffAndStudentRoles)]
         public async Task<IActionResult> Edit(int? id)
         {
-            if (id == null)
-            {
-                return NotFound();
-            }
-
-            var project = await _context.Projects
-                .Include(p => p.Documents)
-                .Include(p => p.Tags)
-                .FirstOrDefaultAsync(p => p.Id == id);
+            var project = await FindForChangeAsync(id);
             if (project == null)
             {
                 return NotFound();
             }
-            ViewData["StudentId"] = new SelectList(_context.Students, "Id", "Name", project.StudentId);
-            ViewBag.Tags = new SelectList(await _context.Tags.ToListAsync(), "Id", "Name");
+
+            if (IsLockedForStudent(project))
+            {
+                return LockedResult();
+            }
+
+            await PopulateEditListsAsync(project.StudentId);
             return View(project);
         }
 
         // POST: Projects/Edit/5
-        // To protect from overposting attacks, enable the specific properties you want to bind to.
-        // For more details, see http://go.microsoft.com/fwlink/?LinkId=317598.
         [HttpPost]
         [ValidateAntiForgeryToken]
-        [Authorize(Roles = "Student,Admin,CollegeAdmin,SuperAdmin")]
-        public async Task<IActionResult> Edit(int id, [Bind("Id,Title,CreatedDate,Abstract,StudentId,ThumbnailFile")] Project project, List<IFormFile> Documents, List<int> Tags)
+        [Authorize(Roles = StaffAndStudentRoles)]
+        public async Task<IActionResult> Edit(int id, [Bind("Id,Title,Abstract,StudentId,ThumbnailFile")] Project project, List<IFormFile> Documents, List<int> Tags)
         {
             if (id != project.Id)
             {
                 return NotFound();
             }
 
-            // CRITICAL SECURITY: Check if user has permission to edit this project
-            var existingProject = await _context.Projects
-                .Include(p => p.Student)
-                .FirstOrDefaultAsync(p => p.Id == id);
-
-            if (existingProject == null)
+            var existing = await FindForChangeAsync(id);
+            if (existing == null)
             {
                 return NotFound();
             }
 
-            // Students can only edit their own projects, admins can edit any
-            if (User.IsInRole("Student"))
+            if (IsLockedForStudent(existing))
             {
-                var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-                var studentId = await _context.Students
-                    .Where(s => s.UserId == currentUserId)
-                    .Select(s => s.Id)
-                    .FirstOrDefaultAsync();
-
-                if (existingProject.StudentId != studentId)
-                {
-                    return Forbid(); // Student trying to edit someone else's project
-                }
+                return LockedResult();
             }
 
-            if (project.StudentId == 0 || !_context.Students.Any(c => c.Id == project.StudentId))
-            {
-                ModelState.AddModelError("StudentId", "Please select a valid Student.");
-            }
-            project.Status = ProjectStatus.Submitted;
+            await ResolveStudentAsync(project);
 
             if (ModelState.IsValid)
             {
-                try
+                var upload = await SaveUploadsAsync(project.ThumbnailFile, Documents);
+                if (upload != null)
                 {
-                    // Reload project with includes for updating
-                    var projectToUpdate = await _context.Projects
-                        .Include(p => p.Documents)
-                        .Include(p => p.Tags)
-                        .FirstOrDefaultAsync(p => p.Id == id);
+                    var replacedFiles = new List<string?>();
 
-                    if (projectToUpdate == null)
+                    existing.Title = project.Title;
+                    existing.Abstract = project.Abstract;
+                    existing.StudentId = project.StudentId;
+                    existing.Tags = await _context.Tags.Where(t => Tags.Contains(t.Id)).ToListAsync();
+
+                    if (upload.Thumbnail != null)
                     {
-                        return NotFound();
+                        replacedFiles.Add(existing.Thumbnail);
+                        existing.Thumbnail = upload.Thumbnail;
                     }
 
-                    projectToUpdate.Tags.Clear();
-
-                    if (Tags != null && Tags.Any())
+                    if (upload.Documents.Count > 0)
                     {
-                        var selectedTags = await _context.Tags.Where(t => Tags.Contains(t.Id)).ToListAsync();
-                        foreach (var tag in selectedTags)
-                        {
-                            projectToUpdate.Tags.Add(tag);
-                        }
+                        replacedFiles.AddRange(existing.Documents!.Select(d => d.FilePath));
+                        _context.Documents.RemoveRange(existing.Documents!);
+                        existing.Documents!.AddRange(upload.Documents);
                     }
 
-                    projectToUpdate.Title = project.Title;
-                    projectToUpdate.Abstract = project.Abstract;
-                    projectToUpdate.StudentId = project.StudentId;
-
-                    if (project.ThumbnailFile != null)
+                    // Changed content needs another look; a staff correction does not.
+                    if (!User.IsStaff())
                     {
-                        string[] allowedExtensions = { ".jpg", ".jpeg", ".png" };
-
-                        if (!string.IsNullOrEmpty(projectToUpdate.Thumbnail))
-                        {
-                            _fileService.DeleteFile(projectToUpdate.Thumbnail);
-                        }
-
-                        try
-                        {
-                            projectToUpdate.Thumbnail = await _fileService.SaveFileAsync(project.ThumbnailFile, "uploads/thumbnails", allowedExtensions);
-                        }
-                        catch (ArgumentException ex)
-                        {
-                            ModelState.AddModelError("ThumbnailFile", ex.Message);
-                            ViewData["StudentId"] = new SelectList(_context.Students, "Id", "Name", project.StudentId);
-                            ViewBag.Tags = new SelectList(_context.Tags, "Id", "Name");
-                            return View(project);
-                        }
+                        existing.Status = ProjectStatus.Submitted;
                     }
 
-                    if (Documents != null && Documents.Count > 0)
-                    {
-                        // Delete old documents
-                        foreach (var document in projectToUpdate.Documents.ToList())
-                        {
-                            _fileService.DeleteFile(document.FilePath);
-                            _context.Documents.Remove(document);
-                        }
+                    await SaveOrDiscardAsync(upload);
+                    _fileService.TryDeleteFiles([.. replacedFiles]);
 
-                        // Add new documents with security validation
-                        string[] allowedDocExtensions = { ".pdf" };
-                        foreach (var file in Documents)
-                        {
-                            try
-                            {
-                                string savedPath = await _fileService.SaveFileAsync(file, "uploads", allowedDocExtensions);
-                                projectToUpdate.Documents.Add(new Models.Entities.Document
-                                {
-                                    FileName = file.FileName,
-                                    FileType = Path.GetExtension(file.FileName),
-                                    FilePath = savedPath,
-                                    ProjectId = projectToUpdate.Id
-                                });
-                            }
-                            catch (ArgumentException ex)
-                            {
-                                ModelState.AddModelError("Documents", $"File upload failed: {ex.Message}");
-                                ViewData["StudentId"] = new SelectList(_context.Students, "Id", "Name", project.StudentId);
-                                ViewBag.Tags = new SelectList(_context.Tags, "Id", "Name");
-                                return View(project);
-                            }
-                        }
-                    }
-
-                    _context.Update(projectToUpdate);
-                    await _context.SaveChangesAsync();
-
+                    return RedirectToProjectList();
                 }
-                catch (DbUpdateConcurrencyException)
-                {
-                    if (!ProjectExists(project.Id))
-                    {
-                        return NotFound();
-                    }
-                    else
-                    {
-                        throw;
-                    }
-                }
-                return RedirectToAction(nameof(Index));
             }
-            ViewData["StudentId"] = new SelectList(_context.Students, "Id", "Name", project.StudentId);
-            ViewBag.Tags = new SelectList(_context.Tags, "Id", "Name");
 
+            // The form shows the current files and tags alongside what the user typed.
+            project.Thumbnail = existing.Thumbnail;
+            project.Documents = existing.Documents;
+            project.Tags = existing.Tags;
+            await PopulateEditListsAsync(project.StudentId);
             return View(project);
         }
-
-        // GET: Projects/Delete/5
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin,Student")]
-        public async Task<IActionResult> Delete(int? id)
-        {
-            if (id == null)
-            {
-                return NotFound();
-            }
-
-            var project = await _context.Projects
-                .Include(p => p.Student)
-                .Include(d => d.Documents)
-
-                .FirstOrDefaultAsync(m => m.Id == id);
-            if (project == null)
-            {
-                return NotFound();
-            }
-
-            return View(project);
-        }
-
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin,Student")]
 
         // POST: Projects/Delete/5
-        [HttpPost, ActionName("Delete")]
+        [HttpPost]
         [ValidateAntiForgeryToken]
-        public async Task<IActionResult> DeleteConfirmed(int id)
+        [Authorize(Roles = StaffAndStudentRoles)]
+        public async Task<IActionResult> Delete(int id)
         {
-            var project = await _context.Projects
-                .Include(p => p.Student)
-                .FirstOrDefaultAsync(p => p.Id == id);
-
+            var project = await FindForChangeAsync(id);
             if (project == null)
             {
                 return NotFound();
             }
 
-            if (User.IsInRole("Student"))
+            if (IsLockedForStudent(project))
             {
-                var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-                var studentId = await _context.Students
-                    .Where(s => s.UserId == currentUserId)
-                    .Select(s => s.Id)
-                    .FirstOrDefaultAsync();
-
-                if (project.StudentId != studentId)
-                {
-                    return Forbid();
-                }
+                return LockedResult();
             }
 
-            _context.Projects.Remove(project);
+            string?[] files = [project.Thumbnail, .. project.Documents!.Select(d => d.FilePath)];
 
+            _context.Projects.Remove(project);
             await _context.SaveChangesAsync();
-            return RedirectToAction(nameof(Index));
+            _fileService.TryDeleteFiles(files);
+
+            return RedirectToProjectList();
         }
 
-        private bool ProjectExists(int id)
+        /// <summary>Staff: projects of the colleges they manage. Students: their own.</summary>
+        private async Task<IQueryable<Project>> AccessibleProjectsAsync()
         {
-            return _context.Projects.Any(e => e.Id == id);
+            if (User.IsStaff())
+            {
+                return (await _scopeProvider.GetAsync(User)).Filter(_context.Projects);
+            }
+
+            var userId = _userManager.GetUserId(User);
+            return _context.Projects.Where(p => p.Student!.UserId == userId);
+        }
+
+        private async Task<Project?> FindForChangeAsync(int? id) =>
+            await (await AccessibleProjectsAsync())
+                .Include(p => p.Documents)
+                .Include(p => p.Tags)
+                .FirstOrDefaultAsync(p => p.Id == id);
+
+        private bool IsLockedForStudent(Project project) =>
+            !User.IsStaff() && project.Status is ProjectStatus.Approved or ProjectStatus.Published;
+
+        private IActionResult LockedResult()
+        {
+            TempData["FlashError"] = "This project has been approved, so it can no longer be changed. Contact your college if it needs a correction.";
+            return RedirectToAction("Profile", "User");
+        }
+
+        private IActionResult RedirectToProjectList() =>
+            User.IsStaff() ? RedirectToAction(nameof(Index)) : RedirectToAction("Profile", "User");
+
+        private async Task<int?> CurrentStudentIdAsync()
+        {
+            var userId = _userManager.GetUserId(User);
+            return await _context.Students
+                .Where(s => s.UserId == userId)
+                .Select(s => (int?)s.Id)
+                .FirstOrDefaultAsync();
+        }
+
+        private async Task<IQueryable<Student>> SelectableStudentsAsync() =>
+            (await _scopeProvider.GetAsync(User)).Filter(_context.Students);
+
+        /// <summary>
+        /// A student always submits as themselves, whatever the form says. Staff must pick a
+        /// student they manage.
+        /// </summary>
+        private async Task ResolveStudentAsync(Project project)
+        {
+            if (User.IsStaff())
+            {
+                if (!await (await SelectableStudentsAsync()).AnyAsync(s => s.Id == project.StudentId))
+                {
+                    ModelState.AddModelError("StudentId", "Please select a valid Student.");
+                }
+                return;
+            }
+
+            ModelState.Remove("StudentId");
+            var studentId = await CurrentStudentIdAsync();
+            if (studentId == null)
+            {
+                ModelState.AddModelError("StudentId", "Complete your student profile first.");
+                return;
+            }
+            project.StudentId = studentId.Value;
+        }
+
+        private sealed record SavedUpload(string? Thumbnail, List<Models.Entities.Document> Documents)
+        {
+            public string?[] AllPaths => [Thumbnail, .. Documents.Select(d => d.FilePath)];
+        }
+
+        /// <summary>
+        /// Stores every uploaded file, or none of them: returns null, with the reason in
+        /// ModelState, if any file is rejected.
+        /// </summary>
+        private async Task<SavedUpload?> SaveUploadsAsync(IFormFile? thumbnailFile, List<IFormFile> documentFiles)
+        {
+            string? thumbnail = null;
+            var documents = new List<Models.Entities.Document>();
+            var field = "ThumbnailFile";
+
+            try
+            {
+                if (thumbnailFile != null)
+                {
+                    thumbnail = await _fileService.SaveFileAsync(thumbnailFile, "uploads/thumbnails", [".jpg", ".jpeg", ".png"]);
+                }
+
+                field = "Documents";
+                foreach (var file in documentFiles)
+                {
+                    documents.Add(new Models.Entities.Document
+                    {
+                        FileName = Path.GetFileName(file.FileName), // Original name, for display only
+                        FileType = ".pdf",
+                        FilePath = await _fileService.SaveFileAsync(file, "uploads", [".pdf"]),
+                        ProjectId = 0 // Set by EF from the project's Documents collection
+                    });
+                }
+
+                return new SavedUpload(thumbnail, documents);
+            }
+            catch (ArgumentException ex)
+            {
+                ModelState.AddModelError(field, $"File upload failed: {ex.Message}");
+                _fileService.TryDeleteFiles(new SavedUpload(thumbnail, documents).AllPaths);
+                return null;
+            }
+        }
+
+        private async Task SaveOrDiscardAsync(SavedUpload upload)
+        {
+            try
+            {
+                await _context.SaveChangesAsync();
+            }
+            catch
+            {
+                _fileService.TryDeleteFiles(upload.AllPaths);
+                throw;
+            }
+        }
+
+        private async Task PopulateStudentsAsync(int? selectedId)
+        {
+            // Students never choose an author, so they are not sent the list of names either.
+            if (User.IsStaff())
+            {
+                ViewData["StudentId"] = new SelectList(
+                    await (await SelectableStudentsAsync()).OrderBy(s => s.Name).ToListAsync(), "Id", "Name", selectedId);
+            }
+        }
+
+        private async Task PopulateCreateListsAsync(int? studentId = null)
+        {
+            await PopulateStudentsAsync(studentId);
+            ViewBag.Tags = await _context.Tags.Select(t => new { t.Id, t.Name }).ToListAsync();
+        }
+
+        private async Task PopulateEditListsAsync(int studentId)
+        {
+            await PopulateStudentsAsync(studentId);
+            ViewBag.Tags = new SelectList(await _context.Tags.ToListAsync(), "Id", "Name");
         }
     }
 }

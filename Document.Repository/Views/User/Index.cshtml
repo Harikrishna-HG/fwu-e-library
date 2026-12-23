@@ -1,4 +1,4 @@
-﻿@using System.Text.Json
+@using System.Text.Json
 
 @{
     Layout = "_UserLayout";
@@ -464,6 +464,13 @@
     }
 
 </style>
+
+@if (ViewBag.NoCollegeAssigned == true)
+{
+    <div class="alert alert-warning" role="alert">
+        No college is assigned to your account yet, so there is nothing to manage. Ask a SuperAdmin to assign one in Role Management.
+    </div>
+}
 
 <div class="container-fluid">
     <!-- Combined Charts Section -->

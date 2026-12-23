@@ -1,4 +1,4 @@
-﻿@{
+@{
     Layout = "_UserLayout";
 }
 @model Document.Repository.Models.Entities.Programme
@@ -93,7 +93,7 @@
                         success: function (data) {
                             $.each(data, function (index, department) {
                                 departmentDropdown.append(
-                                    $('<option></option>').val(department.id).html(department.name)
+                                    $('<option></option>').val(department.id).text(department.name)
                                 );
                             });
                         },

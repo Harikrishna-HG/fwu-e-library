@@ -1,5 +1,6 @@
-﻿using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity;
 using Document.Repository.Data;
+using Document.Repository.Services;
 using Document.Repository.ViewModels;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -14,8 +15,11 @@ public class UserController : Controller
     private readonly ApplicationDbContext _context;
     private readonly UserManager<ApplicationUser> _userManager;
 
-    public UserController(UserManager<ApplicationUser> userManager, ApplicationDbContext context)
+    private readonly ICollegeScopeProvider _scopeProvider;
+
+    public UserController(UserManager<ApplicationUser> userManager, ApplicationDbContext context, ICollegeScopeProvider scopeProvider)
     {
+        _scopeProvider = scopeProvider;
         _userManager = userManager;
         _context = context;
     }
@@ -29,14 +33,23 @@ public class UserController : Controller
         var startOfMonth = new DateTime(currentDate.Year, currentDate.Month, 1);
         var startOfYear = new DateTime(currentDate.Year, 1, 1);
 
-        var totalSubmitted = await _context.Projects.CountAsync(p => p.Status == ProjectStatus.Submitted);
-        var totalApproved = await _context.Projects.CountAsync(p => p.Status == ProjectStatus.Approved);
-        var totalRejected = await _context.Projects.CountAsync(p => p.Status == ProjectStatus.Rejected);
+        // Staff see figures for the colleges they manage; students see library-wide totals.
+        var projects = _context.Projects.AsNoTracking();
+        if (User.IsStaff())
+        {
+            var scope = await _scopeProvider.GetAsync(User);
+            projects = scope.Filter(projects);
+            ViewBag.NoCollegeAssigned = scope.IsUnassigned;
+        }
 
-        var totalMonthlyUploads = await _context.Projects
+        var totalSubmitted = await projects.CountAsync(p => p.Status == ProjectStatus.Submitted);
+        var totalApproved = await projects.CountAsync(p => p.Status == ProjectStatus.Approved);
+        var totalRejected = await projects.CountAsync(p => p.Status == ProjectStatus.Rejected);
+
+        var totalMonthlyUploads = await projects
             .CountAsync(p => p.CreatedDate >= startOfMonth);
 
-        var totalAnnualUploads = await _context.Projects
+        var totalAnnualUploads = await projects
             .CountAsync(p => p.CreatedDate >= startOfYear);
 
         var totalProjects = totalSubmitted + totalApproved + totalRejected;
@@ -80,15 +93,20 @@ public class UserController : Controller
                 .ThenInclude(p => p.Department)
                     .ThenInclude(d => d.College)
             .Include(s => s.Projects)
+            .Include(s => s.User)
             .FirstOrDefaultAsync(s => s.UserId == user.Id);
 
         if (student == null)
         {
+            if (User.IsInRole("Student"))
+            {
+                return RedirectToAction("Create", "Students");
+            }
+
             return NotFound("Student not found.");
         }
 
         var model = student.ToProfileViewModel();
-        Console.WriteLine($"Projects count: {student.Projects?.Count}");
         return View(model);
     }
 

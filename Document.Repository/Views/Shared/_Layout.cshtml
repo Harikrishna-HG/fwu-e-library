@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -330,6 +330,14 @@
             const searchInput = document.getElementById('searchInput');
             const searchResults = document.getElementById('searchResults');
 
+            // Results are built as an HTML string, and titles, abstracts and names are
+            // written by students, so every value must pass through this.
+            const escapeHtml = function (value) {
+                return String(value ?? '').replace(/[&<>"']/g, function (c) {
+                    return '&#' + c.charCodeAt(0) + ';';
+                });
+            };
+
             const openSearch = function () {
                 searchOverlay.style.display = 'block';
                 searchInput.focus();
@@ -368,32 +376,31 @@
                   fetch(`/Home/Search?query=${encodeURIComponent(query)}`)
         .then(response => response.json())
         .then(data => {
-            console.log(data); // Debugging
             searchResults.innerHTML = data.length ? data.map(project => `
                 <div class="col-md-6 col-lg-4 mb-4">
                     <div class="card project-card h-100">
-                        <img src="${project.thumbnail}" class="card-img-top project-image" alt="Project ${project.title}">
+                        <img src="${escapeHtml(project.thumbnail)}" class="card-img-top project-image" alt="Project ${escapeHtml(project.title)}">
                         <div class="card-body">
                             <div class="d-flex justify-content-between align-items-start mb-2">
                                 <span class="small text-success-emphasis">
                                     <i class="fas fa-tags me-1"></i>
-                                    ${project.tags && project.tags.length ? project.tags.join(', ') : 'No Tags'}
+                                    ${escapeHtml(project.tags && project.tags.length ? project.tags.join(', ') : 'No Tags')}
                                 </span>
                                 <span class="small text-muted">
-                                    <i class="fas fa-calendar me-1"></i> ${project.date}
+                                    <i class="fas fa-calendar me-1"></i> ${escapeHtml(project.date)}
                                 </span>
                             </div>
-                            <h5 class="card-title">${project.title}</h5>
+                            <h5 class="card-title">${escapeHtml(project.title)}</h5>
                             <div class="mb-2 text-body-secondary small">
-                                <i class="fas fa-user me-1"></i> ${project.contributor || 'Unknown'}
+                                <i class="fas fa-user me-1"></i> ${escapeHtml(project.contributor || 'Unknown')}
                             </div>
                             <p class="card-text project-abstract">
-                                ${project.abstract.length > 180 ? project.abstract.substring(0, 80) + '...' : project.abstract}
+                                ${escapeHtml(project.abstract.length > 180 ? project.abstract.substring(0, 80) + '...' : project.abstract)}
                             </p>
                             <div class="project-buttons">
                                 <div class="d-flex justify-content-between w-100">
                                     <div>
-                                        <a class="btn btn-sm btn-primary" href="/Home/ReadMore/${project.id}">
+                                        <a class="btn btn-sm btn-primary" href="/Home/ReadMore/${escapeHtml(project.id)}">
                                             <i class="fas fa-book-open me-1"></i>Read More
                                         </a>
                                     </div>
@@ -401,11 +408,11 @@
                                         <button class="btn btn-sm btn-outline-primary"
                                                 data-bs-toggle="modal"
                                                 data-bs-target="#pdfModal"
-                                                data-pdfpath="${project.viewUrl}">
+                                                data-pdfpath="${escapeHtml(project.viewUrl)}">
                                             <i class="fas fa-eye me-1"></i>View PDF
                                         </button>
                                         ${project.downloadUrl ? `
-                                        <a href="${project.downloadUrl}" class="btn btn-sm btn-outline-success" download>
+                                        <a href="${escapeHtml(project.downloadUrl)}" class="btn btn-sm btn-outline-success" download>
                                             <i class="fas fa-download me-1"></i>Download
                                         </a>` : ''}
                                     </div>

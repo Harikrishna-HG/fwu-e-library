@@ -1,4 +1,4 @@
-﻿using System.Reflection.Emit;
+using System.Reflection.Emit;
 using Document.Repository.Models.Entities;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -36,6 +36,19 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
             .WithOne()
             .HasForeignKey<Student>(s => s.UserId)
             .OnDelete(DeleteBehavior.Restrict);
+
+        // The college a CollegeAdmin manages
+        builder.Entity<ApplicationUser>()
+            .HasOne(u => u.College)
+            .WithMany()
+            .HasForeignKey(u => u.CollegeId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        // Stated explicitly so EF does not pair it with ApplicationUser.College above
+        builder.Entity<College>()
+            .HasOne(c => c.CreatedByUser)
+            .WithMany()
+            .HasForeignKey(c => c.CreatedByUserId);
 
         // Add indexes for performance and security
         builder.Entity<Student>()
@@ -98,4 +111,7 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
 
 public class ApplicationUser : IdentityUser
 {
+    /// <summary>The one college a CollegeAdmin may manage. Unused for other roles.</summary>
+    public Guid? CollegeId { get; set; }
+    public College? College { get; set; }
 }

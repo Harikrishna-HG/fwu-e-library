@@ -1,69 +1,56 @@
-﻿using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.Rendering;
-using Microsoft.EntityFrameworkCore;
 using Document.Repository.Data;
 using Document.Repository.Models.Entities;
+using Document.Repository.Services;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Rendering;
+using Microsoft.EntityFrameworkCore;
 
 namespace Document.Repository.Controllers
 {
+    [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
     public class DepartmentsController : Controller
     {
         private readonly ApplicationDbContext _context;
+        private readonly ICollegeScopeProvider _scopeProvider;
 
-        public DepartmentsController(ApplicationDbContext context)
+        public DepartmentsController(ApplicationDbContext context, ICollegeScopeProvider scopeProvider)
         {
             _context = context;
+            _scopeProvider = scopeProvider;
         }
 
         // GET: Departments
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
         public async Task<IActionResult> Index()
         {
-            var applicationDbContext = _context.Departments.Include(d => d.College);
-            return View(await applicationDbContext.ToListAsync());
+            var scope = await _scopeProvider.GetAsync(User);
+            return View(await scope.Filter(_context.Departments).Include(d => d.College).ToListAsync());
         }
 
         // GET: Departments/Details/5
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
         public async Task<IActionResult> Details(int? id)
         {
-            if (id == null)
-            {
-                return NotFound();
-            }
-
-            var department = await _context.Departments
+            var scope = await _scopeProvider.GetAsync(User);
+            var department = await scope.Filter(_context.Departments)
                 .Include(d => d.College)
-                .FirstOrDefaultAsync(m => m.Id == id);
-            if (department == null)
-            {
-                return NotFound();
-            }
+                .FirstOrDefaultAsync(d => d.Id == id);
 
-            return View(department);
+            return department == null ? NotFound() : View(department);
         }
 
         // GET: Departments/Create
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
-        public IActionResult Create()
+        public async Task<IActionResult> Create()
         {
-            ViewData["CollegeId"] = new SelectList(_context.Colleges, "Id", "Name");
+            await PopulateCollegesAsync();
             return View();
         }
 
         // POST: Departments/Create
-        // To protect from overposting attacks, enable the specific properties you want to bind to.
-        // For more details, see http://go.microsoft.com/fwlink/?LinkId=317598.
         [HttpPost]
         [ValidateAntiForgeryToken]
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
-        public async Task<IActionResult> Create([Bind("Id,Name,Details,Head,Extension,CollegeId")] Department department)
+        public async Task<IActionResult> Create([Bind("Name,Details,Head,Extension,CollegeId")] Department department)
         {
-            if (department.CollegeId == Guid.Empty || !_context.Colleges.Any(c => c.Id == department.CollegeId))
-            {
-                ModelState.AddModelError("CollegeId", "Please select a valid college.");
-            }
+            await ValidateCollegeAsync(department.CollegeId);
 
             if (ModelState.IsValid)
             {
@@ -71,34 +58,28 @@ namespace Document.Repository.Controllers
                 await _context.SaveChangesAsync();
                 return RedirectToAction(nameof(Index));
             }
-            ViewData["CollegeId"] = new SelectList(_context.Colleges, "Id", "Name", department.CollegeId);
+
+            await PopulateCollegesAsync(department.CollegeId);
             return View(department);
         }
 
         // GET: Departments/Edit/5
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
         public async Task<IActionResult> Edit(int? id)
         {
-            if (id == null)
-            {
-                return NotFound();
-            }
-
-            var department = await _context.Departments.FindAsync(id);
+            var scope = await _scopeProvider.GetAsync(User);
+            var department = await scope.Filter(_context.Departments).FirstOrDefaultAsync(d => d.Id == id);
             if (department == null)
             {
                 return NotFound();
             }
-            ViewData["CollegeId"] = new SelectList(_context.Colleges, "Id", "Name", department.CollegeId);
+
+            await PopulateCollegesAsync(department.CollegeId);
             return View(department);
         }
 
         // POST: Departments/Edit/5
-        // To protect from overposting attacks, enable the specific properties you want to bind to.
-        // For more details, see http://go.microsoft.com/fwlink/?LinkId=317598.
         [HttpPost]
         [ValidateAntiForgeryToken]
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
         public async Task<IActionResult> Edit(int id, [Bind("Id,Name,Details,Head,Extension,CollegeId")] Department department)
         {
             if (id != department.Id)
@@ -106,69 +87,67 @@ namespace Document.Repository.Controllers
                 return NotFound();
             }
 
-            if (ModelState.IsValid)
-            {
-                try
-                {
-                    _context.Update(department);
-                    await _context.SaveChangesAsync();
-                }
-                catch (DbUpdateConcurrencyException)
-                {
-                    if (!DepartmentExists(department.Id))
-                    {
-                        return NotFound();
-                    }
-                    else
-                    {
-                        throw;
-                    }
-                }
-                return RedirectToAction(nameof(Index));
-            }
-            ViewData["CollegeId"] = new SelectList(_context.Colleges, "Id", "Name", department.CollegeId);
-            return View(department);
-        }
-
-        // GET: Departments/Delete/5
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
-        public async Task<IActionResult> Delete(int? id)
-        {
-            if (id == null)
+            var scope = await _scopeProvider.GetAsync(User);
+            var existing = await scope.Filter(_context.Departments).FirstOrDefaultAsync(d => d.Id == id);
+            if (existing == null)
             {
                 return NotFound();
             }
 
-            var department = await _context.Departments
-                .Include(d => d.College)
-                .FirstOrDefaultAsync(m => m.Id == id);
+            await ValidateCollegeAsync(department.CollegeId);
+
+            if (ModelState.IsValid)
+            {
+                existing.Name = department.Name;
+                existing.Details = department.Details;
+                existing.Head = department.Head;
+                existing.Extension = department.Extension;
+                existing.CollegeId = department.CollegeId;
+                await _context.SaveChangesAsync();
+                return RedirectToAction(nameof(Index));
+            }
+
+            await PopulateCollegesAsync(department.CollegeId);
+            return View(department);
+        }
+
+        // POST: Departments/Delete/5
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> Delete(int id)
+        {
+            var scope = await _scopeProvider.GetAsync(User);
+            var department = await scope.Filter(_context.Departments).FirstOrDefaultAsync(d => d.Id == id);
             if (department == null)
             {
                 return NotFound();
             }
 
-            return View(department);
-        }
-
-        // POST: Departments/Delete/5
-        [HttpPost, ActionName("Delete")]
-        [ValidateAntiForgeryToken]
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
-        public async Task<IActionResult> DeleteConfirmed(int id)
-        {
-            var department = await _context.Departments.FindAsync(id);
-            if (department != null)
+            if (await _context.Programmes.AnyAsync(p => p.DepartmentId == id))
             {
-                _context.Departments.Remove(department);
+                TempData["FlashError"] = $"'{department.Name}' still has programs. Delete or move them first.";
+                return RedirectToAction(nameof(Index));
             }
 
+            _context.Departments.Remove(department);
             await _context.SaveChangesAsync();
             return RedirectToAction(nameof(Index));
         }
 
-        private bool DepartmentExists(int id)
+        private async Task ValidateCollegeAsync(Guid collegeId)
         {
-            return _context.Departments.Any(e => e.Id == id);
+            var scope = await _scopeProvider.GetAsync(User);
+            if (!await scope.Filter(_context.Colleges).AnyAsync(c => c.Id == collegeId))
+            {
+                ModelState.AddModelError("CollegeId", "Please select a valid college.");
+            }
+        }
+
+        private async Task PopulateCollegesAsync(Guid? selectedId = null)
+        {
+            var scope = await _scopeProvider.GetAsync(User);
+            ViewData["CollegeId"] = new SelectList(
+                await scope.Filter(_context.Colleges).ToListAsync(), "Id", "Name", selectedId);
         }
     }
 }

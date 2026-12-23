@@ -1,4 +1,4 @@
-﻿@{
+@{
     Layout = "_UserLayout";
 }
 @model IEnumerable<Document.Repository.Models.Entities.Student>
@@ -19,7 +19,7 @@
     {
             <a asp-action="Index" class="btn btn-outline-secondary">Back to full list</a>
     }
-    <a asp-action="Create" class="btn btn-primary">Add New</a>
+    <a asp-action="CreateForUser" class="btn btn-primary">Add New</a>
 </div>
 </div>
 <hr />
@@ -96,7 +96,7 @@
                     <td>
                         @if (!string.IsNullOrEmpty(item.ProfilePic))
                         {
-                            <img src="@item.ProfilePic" alt=" Profile Picture " class="profile-pic" />
+                            <img src="/@item.ProfilePic" alt=" Profile Picture " class="profile-pic" />
                         }
                         else
                         {

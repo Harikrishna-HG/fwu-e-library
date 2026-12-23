@@ -1,79 +1,75 @@
-# Documents.Repository
-
-This project is built using ASP.NET Core Web API with the Model-View-Controller (MVC) architecture.
-It is designed to provide a robust backend solution leveraging Entity Framework Core.
-
-## ASP.NET Core Web API [MODEL VIEW CONTROLLER]
-
-
-> Document.Repository
-
-## Database: SQL Server Express
-### ORM Tool: EF Core, [Dapper (for advanced query execution)] etc.
-
-## EntityFrameworkCore Commands
-
-### Install EntityFramework tool globally
-`dotnet tool install dotnet-ef -g`
-
-### For database migrations
-`dotnet ef migrations add Initial -o .\Data\Migrations`
-
-### Applying Migrations to the Database
-`dotnet ef database update`
-
 # FWU Central E-Library
 
-FWU Central E-Library is a Razor Pages (.NET 9) web application for managing and accessing academic projects, resources, and digital documents at Farwestern University.
+A web library for academic projects at Far Western University. Students submit projects with an
+abstract, thumbnail, tags and PDF documents; staff review them; approved projects can be searched,
+read and downloaded by anyone.
 
-## Features
+## Roles
 
-- Project submission, editing, and approval workflow
-- Tagging and categorization of projects
-- Student and admin roles with authorization
-- PDF viewing and downloading
-- Advanced search and filtering
-- Responsive UI with Bootstrap carousel and cards
+| Role | Can do |
+|---|---|
+| Visitor | Search, read and download approved projects; read notices |
+| Student | Keep a profile; submit, edit and delete their own projects until they are approved |
+| CollegeAdmin | Manage departments, programs, students and projects of **one** assigned college |
+| Admin | Manage all colleges, plus tags and the homepage slider |
+| SuperAdmin | Everything an Admin can, plus notices and role assignment |
 
-## Getting Started
+New accounts are students. A SuperAdmin changes roles, and picks a CollegeAdmin's college, in
+**Admin → Role Management**. A CollegeAdmin with no college assigned sees no data.
 
-### Prerequisites
+## Tech stack
 
-- [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)
-- SQL Server (or compatible database)
-- Visual Studio 2022 or later
+ASP.NET Core MVC on .NET 10, with Razor Pages for account screens · Entity Framework Core 10 ·
+SQL Server · ASP.NET Core Identity · Bootstrap 5, jQuery · MailKit for email · xUnit
 
-### Setup
+## Run it locally
 
-1. Clone the repository:
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) or later and SQL Server
+LocalDB (installed with Visual Studio) or another SQL Server.
 
-SQL Query to be SuperAdmin while registering for first time.
+```bash
+cd Document.Repository
+dotnet tool restore
+dotnet ef database update
+dotnet run
+```
 
--- Step 1: Get the UserId of the user with the specified email
-DECLARE @UserId NVARCHAR(450);
-SELECT @UserId = Id FROM AspNetUsers WHERE Email = 'hrkshnagtm@gmail.com';
+To use a different database, or to try real email:
 
--- Step 2: Get the RoleId of the "SuperAdmin" role
-DECLARE @SuperAdminRoleId NVARCHAR(450);
-SELECT @SuperAdminRoleId = Id FROM AspNetRoles WHERE Name = 'SuperAdmin';
+```bash
+dotnet user-secrets set "ConnectionStrings:DefaultConnection" "<connection string>"
+dotnet user-secrets set "Email:Host" "<smtp host>"
+```
 
--- Step 3: Assign the "SuperAdmin" role to the user
-IF NOT EXISTS (
-    SELECT 1 FROM AspNetUserRoles WHERE UserId = @UserId AND RoleId = @SuperAdminRoleId
-)
-BEGIN
-    INSERT INTO AspNetUserRoles (UserId, RoleId)
-    VALUES (@UserId, @SuperAdminRoleId);
-END
+In Development, accounts work without confirming an email address, and emails are only logged unless
+`Email:Host` is set.
 
--- Step 4: Get the RoleId of the "Student" role
-DECLARE @StudentRoleId NVARCHAR(450);
-SELECT @StudentRoleId = Id FROM AspNetRoles WHERE Name = 'Student';
+### Create the first SuperAdmin
 
--- Step 5: Remove the "Student" role from the user
-IF EXISTS (
-    SELECT 1 FROM AspNetUserRoles WHERE UserId = @UserId AND RoleId = @StudentRoleId
-)
-BEGIN
-    DELETE FROM AspNetUserRoles WHERE UserId = @UserId AND RoleId = @StudentRoleId;
-END
+1. Register the account on the site.
+2. Set `Seed:SuperAdminEmail` to its address:
+   `dotnet user-secrets set "Seed:SuperAdminEmail" "you@example.com"`
+3. Restart the app.
+
+This only acts while no SuperAdmin exists.
+
+## Tests
+
+```bash
+dotnet test
+```
+
+The tests run the real application against a temporary LocalDB database, which they create and delete.
+Set `TEST_SQL_SERVER` to a connection string without a database name to use another server.
+
+## Database changes
+
+```bash
+cd Document.Repository
+dotnet ef migrations add <Name> -o Data/Migrations
+dotnet ef database update
+```
+
+## Deploying
+
+See [DEPLOYMENT-GUIDE.md](DEPLOYMENT-GUIDE.md).

@@ -1,111 +1,76 @@
-﻿using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using Document.Repository.Models.Entities;
 using Document.Repository.Data;
+using Document.Repository.Models.Entities;
+using Document.Repository.Services;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace Document.Repository.Controllers
 {
+    // CollegeAdmins may view and edit their own college; only Admins add or remove colleges.
+    [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
     public class CollegesController : Controller
     {
         private readonly ApplicationDbContext _context;
+        private readonly ICollegeScopeProvider _scopeProvider;
 
-        public CollegesController(ApplicationDbContext context)
+        public CollegesController(ApplicationDbContext context, ICollegeScopeProvider scopeProvider)
         {
             _context = context;
+            _scopeProvider = scopeProvider;
         }
 
         // GET: Colleges
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
         public async Task<IActionResult> Index()
         {
-            return View(await _context.Colleges.ToListAsync());
+            var scope = await _scopeProvider.GetAsync(User);
+            return View(await scope.Filter(_context.Colleges).ToListAsync());
         }
 
         // GET: Colleges/Details/5
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
         public async Task<IActionResult> Details(Guid? id)
         {
-            if (id == null)
-            {
-                return NotFound();
-            }
-
-            var college = await _context.Colleges
-                .FirstOrDefaultAsync(m => m.Id == id);
-            if (college == null)
-            {
-                return NotFound();
-            }
-
-            return View(college);
+            var college = await FindAsync(id);
+            return college == null ? NotFound() : View(college);
         }
 
         // GET: Colleges/Create
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
+        [Authorize(Roles = "Admin,SuperAdmin")]
         public IActionResult Create()
         {
             return View();
         }
 
         // POST: Colleges/Create
-        // To protect from overposting attacks, enable the specific properties you want to bind to.
-        // For more details, see http://go.microsoft.com/fwlink/?LinkId=317598.
         [HttpPost]
         [ValidateAntiForgeryToken]
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
-        public async Task<IActionResult> Create([Bind("Id,Name,Contact,CampusChief,Address,Details")] College college)
+        [Authorize(Roles = "Admin,SuperAdmin")]
+        public async Task<IActionResult> Create([Bind("Name,Contact,CampusChief,Address,Details")] College college)
         {
-            if (ModelState.IsValid)
-            {
-                try
-                {
-                    college.Id = Guid.NewGuid();
-                    _context.Add(college);
-                    await _context.SaveChangesAsync();
-
-                    // Set success message
-                    TempData["SuccessMessage"] = "College created successfully!";
-                    return RedirectToAction(nameof(Create));
-                }
-                catch (Exception ex)
-                {
-                    // Log the exception (optional)
-                    TempData["ErrorMessage"] = "An error occurred while creating the college. Please try again.";
-                }
-            }
-            else
+            if (!ModelState.IsValid)
             {
                 TempData["ErrorMessage"] = "Failed to create the college. Please check the form and try again.";
+                return View(college);
             }
 
-            return View(college);
+            college.Id = Guid.NewGuid();
+            _context.Add(college);
+            await _context.SaveChangesAsync();
+
+            TempData["SuccessMessage"] = "College created successfully!";
+            return RedirectToAction(nameof(Create));
         }
 
-
         // GET: Colleges/Edit/5
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
         public async Task<IActionResult> Edit(Guid? id)
         {
-            if (id == null)
-            {
-                return NotFound();
-            }
-
-            var college = await _context.Colleges.FindAsync(id);
-            if (college == null)
-            {
-                return NotFound();
-            }
-            return View(college);
+            var college = await FindAsync(id);
+            return college == null ? NotFound() : View(college);
         }
 
         // POST: Colleges/Edit/5
-        // To protect from overposting attacks, enable the specific properties you want to bind to.
-        // For more details, see http://go.microsoft.com/fwlink/?LinkId=317598.
         [HttpPost]
         [ValidateAntiForgeryToken]
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
         public async Task<IActionResult> Edit(Guid id, [Bind("Id,Name,Contact,CampusChief,Address,Details")] College college)
         {
             if (id != college.Id)
@@ -113,67 +78,59 @@ namespace Document.Repository.Controllers
                 return NotFound();
             }
 
-            if (ModelState.IsValid)
-            {
-                try
-                {
-                    _context.Update(college);
-                    await _context.SaveChangesAsync();
-                }
-                catch (DbUpdateConcurrencyException)
-                {
-                    if (!CollegeExists(college.Id))
-                    {
-                        return NotFound();
-                    }
-                    else
-                    {
-                        throw;
-                    }
-                }
-                return RedirectToAction(nameof(Index));
-            }
-            return View(college);
-        }
-
-        // GET: Colleges/Delete/5
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
-        public async Task<IActionResult> Delete(Guid? id)
-        {
-            if (id == null)
+            var existing = await FindAsync(id);
+            if (existing == null)
             {
                 return NotFound();
             }
 
-            var college = await _context.Colleges
-                .FirstOrDefaultAsync(m => m.Id == id);
+            if (!ModelState.IsValid)
+            {
+                return View(college);
+            }
+
+            existing.Name = college.Name;
+            existing.Contact = college.Contact;
+            existing.CampusChief = college.CampusChief;
+            existing.Address = college.Address;
+            existing.Details = college.Details;
+            await _context.SaveChangesAsync();
+            return RedirectToAction(nameof(Index));
+        }
+
+        // POST: Colleges/Delete/5
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        [Authorize(Roles = "Admin,SuperAdmin")]
+        public async Task<IActionResult> Delete(Guid id)
+        {
+            var college = await FindAsync(id);
             if (college == null)
             {
                 return NotFound();
             }
 
-            return View(college);
-        }
-
-        // POST: Colleges/Delete/5
-        [HttpPost, ActionName("Delete")]
-        [ValidateAntiForgeryToken]
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
-        public async Task<IActionResult> DeleteConfirmed(Guid id)
-        {
-            var college = await _context.Colleges.FindAsync(id);
-            if (college != null)
+            if (await _context.Departments.AnyAsync(d => d.CollegeId == id))
             {
-                _context.Colleges.Remove(college);
+                TempData["FlashError"] = $"'{college.Name}' still has departments. Delete or move them first.";
+                return RedirectToAction(nameof(Index));
             }
 
+            if (await _context.Users.AnyAsync(u => u.CollegeId == id))
+            {
+                TempData["FlashError"] = $"'{college.Name}' still has a CollegeAdmin assigned. Reassign them in Role Management first.";
+                return RedirectToAction(nameof(Index));
+            }
+
+            _context.Colleges.Remove(college);
             await _context.SaveChangesAsync();
             return RedirectToAction(nameof(Index));
         }
 
-        private bool CollegeExists(Guid id)
+        private async Task<College?> FindAsync(Guid? id)
         {
-            return _context.Colleges.Any(e => e.Id == id);
+            var scope = await _scopeProvider.GetAsync(User);
+            return await scope.Filter(_context.Colleges).FirstOrDefaultAsync(c => c.Id == id);
         }
     }
 }

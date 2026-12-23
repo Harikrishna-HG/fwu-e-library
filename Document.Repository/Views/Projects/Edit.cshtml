@@ -1,4 +1,4 @@
-﻿@{
+@{
     Layout = "_UserLayout";
 }
 @model Document.Repository.Models.Entities.Project
@@ -29,6 +29,8 @@
                         </div>
 
                         <!-- Student Name -->
+                        @if (ViewBag.StudentId != null)
+                        {
                         <div class="col-md-6">
                             <div class="mb-3">
                                 <label asp-for="StudentId" class="form-label fw-bolder control-label">Students <span style="color: red">*</span></label>
@@ -38,6 +40,7 @@
                                 <span asp-validation-for="StudentId" class="text-danger"></span>
                             </div>
                         </div>
+                        }
 
                         <!-- Abstract -->
                         <div class="col-12">
@@ -112,7 +115,7 @@
 
                     <!-- Submit Button & Back to List Button -->
                     <div class="d-flex justify-content-between mt-4">
-                        <a asp-action="Index" class="btn btn-primary">Back to List</a>
+                        <a asp-controller="User" asp-action="Index" class="btn btn-primary">Back to Dashboard</a>
                         <button type="submit" class="btn btn-primary">Save Changes</button>
                     </div>
                 </form>

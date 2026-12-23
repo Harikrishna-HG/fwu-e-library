@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -15,13 +15,11 @@ namespace Document.Repository.Controllers
     {
         private readonly ApplicationDbContext _context;
         private readonly IFileService _fileService;
-        private readonly ILogger<SliderImagesController> _logger;
 
-        public SliderImagesController(ApplicationDbContext context, IFileService fileService, ILogger<SliderImagesController> logger)
+        public SliderImagesController(ApplicationDbContext context, IFileService fileService)
         {
             _context = context;
             _fileService = fileService;
-            _logger = logger;
         }
 
         // GET: SliderImages
@@ -63,6 +61,11 @@ namespace Document.Repository.Controllers
         [Authorize(Roles = "Admin,SuperAdmin")]
         public async Task<IActionResult> Create([Bind("Id,Title,Description,ImageFile")] SliderImage sliderImage)
         {
+            if (sliderImage.ImageFile == null)
+            {
+                ModelState.AddModelError("ImageFile", "Please choose a file to upload.");
+            }
+
             if (ModelState.IsValid)
             {
                 string[] allowedExtensions = { ".jpg", ".jpeg", ".png" };
@@ -116,106 +119,54 @@ namespace Document.Repository.Controllers
 
             if (ModelState.IsValid)
             {
-                try
+                var existingSliderImage = await _context.SliderImage.FindAsync(id);
+                if (existingSliderImage == null)
                 {
-                    var existingSliderImage = await _context.SliderImage.FindAsync(id);
-                    if (existingSliderImage == null)
-                    {
-                        return NotFound();
-                    }
-
-                    existingSliderImage.Title = sliderImage.Title;
-                    existingSliderImage.Description = sliderImage.Description;
-
-                    if (sliderImage.ImageFile != null)
-                    {
-                        string[] allowedExtensions = { ".jpg", ".jpeg", ".png" };
-
-                        if (!string.IsNullOrEmpty(existingSliderImage.ImageUpload))
-                        {
-                            _fileService.DeleteFile(existingSliderImage.ImageUpload);
-                        }
-
-                        try
-                        {
-                            var filePath = await _fileService.SaveFileAsync(sliderImage.ImageFile, "SliderImages", allowedExtensions);
-                            existingSliderImage.ImageUpload = filePath;
-                        }
-                        catch (ArgumentException ex)
-                        {
-                            ModelState.AddModelError("ImageFile", ex.Message);
-                            return View(sliderImage);
-                        }
-                    }
-
-                    _context.Update(existingSliderImage);
-                    await _context.SaveChangesAsync();
+                    return NotFound();
                 }
-                catch (DbUpdateConcurrencyException)
+
+                existingSliderImage.Title = sliderImage.Title;
+                existingSliderImage.Description = sliderImage.Description;
+
+                string? replacedFile = null;
+                if (sliderImage.ImageFile != null)
                 {
-                    if (!SliderImageExists(sliderImage.Id))
+                    try
                     {
-                        return NotFound();
+                        var newFile = await _fileService.SaveFileAsync(sliderImage.ImageFile, "SliderImages", [".jpg", ".jpeg", ".png"]);
+                        replacedFile = existingSliderImage.ImageUpload;
+                        existingSliderImage.ImageUpload = newFile;
                     }
-                    else
+                    catch (ArgumentException ex)
                     {
-                        throw;
+                        ModelState.AddModelError("ImageFile", ex.Message);
+                        return View(sliderImage);
                     }
                 }
+
+                await _context.SaveChangesAsync();
+                _fileService.TryDeleteFiles(replacedFile);
                 return RedirectToAction(nameof(Index));
             }
             return View(sliderImage);
         }
 
-        // GET: SliderImages/Delete/5
-        [Authorize(Roles = "Admin,SuperAdmin")]
-        public async Task<IActionResult> Delete(int? id)
-        {
-            if (id == null)
-            {
-                return NotFound();
-            }
-
-            var sliderImage = await _context.SliderImage
-                .FirstOrDefaultAsync(m => m.Id == id);
-            if (sliderImage == null)
-            {
-                return NotFound();
-            }
-
-            return View(sliderImage);
-        }
-
         // POST: SliderImages/Delete/5
-        [HttpPost, ActionName("Delete")]
+        [HttpPost]
         [ValidateAntiForgeryToken]
         [Authorize(Roles = "Admin,SuperAdmin")]
-        public async Task<IActionResult> DeleteConfirmed(int id)
+        public async Task<IActionResult> Delete(int id)
         {
             var sliderImage = await _context.SliderImage.FindAsync(id);
             if (sliderImage != null)
             {
-                if (!string.IsNullOrEmpty(sliderImage.ImageUpload))
-                {
-                    try
-                    {
-                        _fileService.DeleteFile(sliderImage.ImageUpload);
-                    }
-                    catch (ArgumentException ex)
-                    {
-                        _logger.LogWarning(ex, "Skipped deleting out-of-bounds slider image path {FilePath}.", sliderImage.ImageUpload);
-                    }
-                }
                 _context.SliderImage.Remove(sliderImage);
+                await _context.SaveChangesAsync();
+                _fileService.TryDeleteFiles(sliderImage.ImageUpload);
             }
 
-            await _context.SaveChangesAsync();
             return RedirectToAction(nameof(Index));
         }
 
-        private bool SliderImageExists(int id)
-        {
-            return _context.SliderImage.Any(e => e.Id == id);
-        }
     }
 }

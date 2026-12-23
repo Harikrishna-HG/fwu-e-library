@@ -17,7 +17,7 @@ namespace Document.Repository.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.2")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -29,6 +29,9 @@ namespace Document.Repository.Data.Migrations
 
                     b.Property<int>("AccessFailedCount")
                         .HasColumnType("int");
+
+                    b.Property<Guid?>("CollegeId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<string>("ConcurrencyStamp")
                         .IsConcurrencyToken()
@@ -75,6 +78,8 @@ namespace Document.Repository.Data.Migrations
                         .HasColumnType("nvarchar(256)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CollegeId");
 
                     b.HasIndex("NormalizedEmail")
                         .HasDatabaseName("EmailIndex");
@@ -534,6 +539,16 @@ namespace Document.Repository.Data.Migrations
                     b.HasIndex("TagsId");
 
                     b.ToTable("ProjectTag");
+                });
+
+            modelBuilder.Entity("Document.Repository.Data.ApplicationUser", b =>
+                {
+                    b.HasOne("Document.Repository.Models.Entities.College", "College")
+                        .WithMany()
+                        .HasForeignKey("CollegeId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("College");
                 });
 
             modelBuilder.Entity("Document.Repository.Models.Entities.College", b =>
