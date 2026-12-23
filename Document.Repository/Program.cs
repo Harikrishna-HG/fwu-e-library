@@ -206,14 +206,14 @@ app.UseResponseCompression();
 foreach (var uploadFolder in new[] { "uploads", "notice", "SliderImages", "images/user" })
 {
     var folderPath = Path.Combine(app.Environment.WebRootPath, uploadFolder);
-    if (Directory.Exists(folderPath))
+    // Create it if missing: PhysicalFileProvider needs the folder to exist, and
+    // skipping it would 404 every upload until the next restart.
+    Directory.CreateDirectory(folderPath);
+    app.UseStaticFiles(new StaticFileOptions
     {
-        app.UseStaticFiles(new StaticFileOptions
-        {
-            FileProvider = new PhysicalFileProvider(folderPath),
-            RequestPath = "/" + uploadFolder
-        });
-    }
+        FileProvider = new PhysicalFileProvider(folderPath),
+        RequestPath = "/" + uploadFolder
+    });
 }
 
 app.UseRouting();

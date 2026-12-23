@@ -38,8 +38,8 @@
 </div>
 
 <div id="projectsSection">
-@await Html.PartialAsync("_ProjectsPartial", Model.Projects)
-}
+    @await Html.PartialAsync("_ProjectsPartial", Model.Projects)
+</div>
 
 <script>
     document.addEventListener('DOMContentLoaded', function () {
@@ -47,10 +47,12 @@
     const projectsSection = document.getElementById('projectsSection');
 
     projectsSection.addEventListener('click', function (event) {
-        if (event.target.classList.contains('project-pagination')) {
+        // closest(): clicks on the arrows land on the <span> inside the link.
+        const link = event.target.closest('.project-pagination');
+        if (link) {
             event.preventDefault();
 
-            const page = event.target.getAttribute('data-page');
+            const page = link.getAttribute('data-page');
             if (!page || page < 1) return;
 
             fetch(`/Home/Index?projectsPageIndex=${page}&isAjaxRequest=true&section=projects`, {
@@ -71,10 +73,12 @@ document.addEventListener('DOMContentLoaded', function () {
     const tableProjectsSection = document.getElementById('tableProjectsSection');
 
     tableProjectsSection.addEventListener('click', function (event) {
-        if (event.target.classList.contains('table-pagination')) {
+        // closest(): clicks on the arrows land on the <span> inside the link.
+        const link = event.target.closest('.table-pagination');
+        if (link) {
             event.preventDefault();
 
-            const page = event.target.getAttribute('data-page');
+            const page = link.getAttribute('data-page');
             if (!page || page < 1) return;
 
             fetch(`/Home/Index?tablePageIndex=${page}&isAjaxRequest=true&section=tableProjects`, {
