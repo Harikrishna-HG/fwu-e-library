@@ -1,4 +1,4 @@
-﻿@{
+@{
     Layout = "_UserLayout";
 }
 @model Document.Repository.Models.Entities.Student
@@ -152,7 +152,7 @@
                         success: function (data) {
                             $.each(data, function (index, department) {
                                 departmentDropdown.append(
-                                    $('<option></option>').val(department.id).html(department.name)
+                                    $('<option></option>').val(department.id).text(department.name)
                                 );
                             });
                         },
@@ -177,7 +177,7 @@
                         success: function (data) {
                             $.each(data, function (index, programme) {
                                 programmeDropdown.append(
-                                    $('<option></option>').val(programme.id).html(programme.name)
+                                    $('<option></option>').val(programme.id).text(programme.name)
                                 );
                             });
                         },

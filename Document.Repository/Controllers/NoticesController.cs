@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -10,7 +10,7 @@ using Document.Repository.Models.Entities;
 using Document.Repository.Services;
 using Microsoft.AspNetCore.Authorization;
 
-namespace Document.Repository
+namespace Document.Repository.Controllers
 {
     public class NoticesController : Controller
     {
@@ -66,6 +66,11 @@ namespace Document.Repository
         [Authorize(Roles = "SuperAdmin")]
         public async Task<IActionResult> Create([Bind("Id,Title,File,Description,Date")] Notice notice)
         {
+            if (notice.File == null)
+            {
+                ModelState.AddModelError("File", "Please choose a file to upload.");
+            }
+
             if (ModelState.IsValid)
             {
                 string[] allowedExtensions = { ".pdf", ".jpg", ".jpeg", ".png" };
@@ -113,7 +118,7 @@ namespace Document.Repository
         [Authorize(Roles = "SuperAdmin")]
         [HttpPost]
         [ValidateAntiForgeryToken]
-        public async Task<IActionResult> Edit(int id, [Bind("Id,Title,FilePath,File,,Description,Date")] Notice notice)
+        public async Task<IActionResult> Edit(int id, [Bind("Id,Title,FilePath,File,Description,Date")] Notice notice)
         {
             if (id != notice.Id)
             {
@@ -122,95 +127,55 @@ namespace Document.Repository
 
             if (ModelState.IsValid)
             {
-                try
+                var existingNotice = await _context.Notice.FindAsync(id);
+                if (existingNotice == null)
                 {
-                    var existingNotice = await _context.Notice.FindAsync(id);
-                    if (existingNotice == null)
-                    {
-                        return NotFound();
-                    }
-
-                    existingNotice.Title = notice.Title;
-
-                    if (notice.File != null)
-                    {
-                        string[] allowedExtensions = { ".pdf", ".jpg", ".jpeg", ".png" };
-
-                        if (!string.IsNullOrEmpty(existingNotice.FilePath))
-                        {
-                            _fileService.DeleteFile(existingNotice.FilePath);
-                        }
-
-                        try
-                        {
-                            var filePath = await _fileService.SaveFileAsync(notice.File, "notice", allowedExtensions);
-                            existingNotice.FilePath = filePath;
-                        }
-                        catch (ArgumentException ex)
-                        {
-                            ModelState.AddModelError("File", ex.Message);
-                            return View(notice);
-                        }
-                    }
-
-                    _context.Update(existingNotice);
-                    await _context.SaveChangesAsync();
+                    return NotFound();
                 }
-                catch (DbUpdateConcurrencyException)
+
+                existingNotice.Title = notice.Title;
+                existingNotice.Description = notice.Description;
+                existingNotice.Date = notice.Date;
+
+                string? replacedFile = null;
+                if (notice.File != null)
                 {
-                    if (!NoticeExists(notice.Id))
+                    try
                     {
-                        return NotFound();
+                        var newFile = await _fileService.SaveFileAsync(notice.File, "notice", [".pdf", ".jpg", ".jpeg", ".png"]);
+                        replacedFile = existingNotice.FilePath;
+                        existingNotice.FilePath = newFile;
                     }
-                    else
+                    catch (ArgumentException ex)
                     {
-                        throw;
+                        ModelState.AddModelError("File", ex.Message);
+                        return View(notice);
                     }
                 }
+
+                await _context.SaveChangesAsync();
+                _fileService.TryDeleteFiles(replacedFile);
                 return RedirectToAction(nameof(Index));
             }
             return View(notice);
         }
 
-
-        // GET: Notices/Delete/5
-        [Authorize(Roles = "SuperAdmin")]
-        public async Task<IActionResult> Delete(int? id)
-        {
-            if (id == null)
-            {
-                return NotFound();
-            }
-
-            var notice = await _context.Notice
-                .FirstOrDefaultAsync(m => m.Id == id);
-            if (notice == null)
-            {
-                return NotFound();
-            }
-
-            return View(notice);
-        }
-
         // POST: Notices/Delete/5
         [Authorize(Roles = "SuperAdmin")]
-        [HttpPost, ActionName("Delete")]
+        [HttpPost]
         [ValidateAntiForgeryToken]
-        public async Task<IActionResult> DeleteConfirmed(int id)
+        public async Task<IActionResult> Delete(int id)
         {
             var notice = await _context.Notice.FindAsync(id);
             if (notice != null)
             {
                 _context.Notice.Remove(notice);
+                await _context.SaveChangesAsync();
+                _fileService.TryDeleteFiles(notice.FilePath);
             }
 
-            await _context.SaveChangesAsync();
             return RedirectToAction(nameof(Index));
         }
 
-        private bool NoticeExists(int id)
-        {
-            return _context.Notice.Any(e => e.Id == id);
-        }
     }
 }

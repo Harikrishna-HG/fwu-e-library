@@ -1,4 +1,4 @@
-﻿@{
+@{
     Layout = "_UserLayout";
 }
 @using Document.Repository.ViewModels
@@ -8,6 +8,7 @@
 
 <form asp-action="AssignRole" method="post">
     <input type="hidden" asp-for="UserId" />
+    <div asp-validation-summary="All" class="text-danger"></div>
 
     <div class="form-group">
         <label for="SelectedRoles" >Select Role</label>
@@ -19,6 +20,14 @@
                 </option>
             }
         </select>
+    </div>
+
+    <div class="form-group mt-3">
+        <label asp-for="CollegeId">College (required for CollegeAdmin)</label>
+        <select asp-for="CollegeId" asp-items="Model.Colleges" class="form-control">
+            <option value="">-- None --</option>
+        </select>
+        <small class="form-text text-muted">A CollegeAdmin can only manage the college chosen here.</small>
     </div>
 
     <button type="submit" class="btn btn-primary mt-3">Save</button>

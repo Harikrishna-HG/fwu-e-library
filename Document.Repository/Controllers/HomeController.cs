@@ -31,6 +31,10 @@ namespace Document.Repository.Controllers
         }
         public async Task<IActionResult> Index(int tablePageIndex = 1, int projectsPageIndex = 1, bool isAjaxRequest = false, string section = "")
         {
+            // A page number below 1 would become a negative OFFSET, which SQL Server rejects
+            tablePageIndex = Math.Max(tablePageIndex, 1);
+            projectsPageIndex = Math.Max(projectsPageIndex, 1);
+
             // Both grids page over the same filtered set, so this was counted
             // twice with a byte-identical query. Count once.
             var totalApprovedProjects = await _context.Projects
@@ -156,11 +160,6 @@ namespace Document.Repository.Controllers
             return View(colleges);
         }
 
-        public IActionResult Profile()
-        {
-            return View();
-        }
-
         public IActionResult Privacy()
         {
             return View();
@@ -194,10 +193,25 @@ namespace Document.Repository.Controllers
         }
 
         [ResponseCache(Duration = 0, Location = ResponseCacheLocation.None, NoStore = true)]
+        [IgnoreAntiforgeryToken] // Failed POSTs are re-executed here without a valid token
         public IActionResult Error()
         {
             return View(new ErrorViewModel { RequestId = Activity.Current?.Id ?? HttpContext.TraceIdentifier });
         }
+
+        [ResponseCache(Duration = 0, Location = ResponseCacheLocation.None, NoStore = true)]
+        [IgnoreAntiforgeryToken]
+        public IActionResult HttpStatus(int id)
+        {
+            if (id is < 400 or > 599)
+            {
+                id = StatusCodes.Status404NotFound;
+            }
+
+            Response.StatusCode = id;
+            return View(id);
+        }
+
         [HttpGet]
         public async Task<IActionResult> Search(string query)
         {
@@ -236,7 +250,7 @@ namespace Document.Repository.Controllers
                 Abstract = p.Abstract?.Length > 200 ? p.Abstract.Substring(0, 200) + "..." : p.Abstract,
                 Contributor = p.Student?.Name,
                 Tags = p.Tags?.Select(t => t.Name),
-                Thumbnail = p.Thumbnail ?? "/uploads/thumbnails/default.jpg",
+                Thumbnail = Url.Content("~/" + (p.Thumbnail ?? "images/favicon.jpg")),
                 Date = p.CreatedDate.ToString("yyyy-MM-dd"),
                 ViewUrl = p.Documents?.FirstOrDefault() != null ? Url.Content("~/" + p.Documents.FirstOrDefault().FilePath) : null,
                 DownloadUrl = p.Documents?.FirstOrDefault()?.FilePath != null

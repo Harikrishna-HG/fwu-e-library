@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          # Exists only inside this job's throwaway container
+          MSSQL_SA_PASSWORD: Ci-Only-Passw0rd
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Ci-Only-Passw0rd -Q 'SELECT 1'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore Docs.Repository.sln
+
+      - name: Fail on vulnerable packages
+        run: |
+          dotnet list Docs.Repository.sln package --vulnerable --include-transitive | tee vulnerable.txt
+          ! grep -q "has the following vulnerable packages" vulnerable.txt
+
+      - name: Build
+        run: dotnet build Docs.Repository.sln --configuration Release --no-restore
+
+      - name: Test
+        run: dotnet test Docs.Repository.sln --configuration Release --no-build
+        env:
+          TEST_SQL_SERVER: Server=localhost,1433;User Id=sa;Password=Ci-Only-Passw0rd;TrustServerCertificate=True
+
+      - name: Publish
+        run: dotnet publish Document.Repository --configuration Release --output publish/app
+
+      - name: Create migration script
+        working-directory: Document.Repository
+        run: |
+          dotnet tool restore
+          dotnet ef migrations has-pending-model-changes --configuration Release
+          dotnet ef migrations script --idempotent --configuration Release --output ../publish/migrate.sql
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fwu-e-library
+          path: publish
+          retention-days: 14

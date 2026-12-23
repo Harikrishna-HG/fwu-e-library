@@ -1,50 +1,59 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading.Tasks;
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.Rendering;
-using Microsoft.EntityFrameworkCore;
+using System.Text;
+using System.Text.Encodings.Web;
 using Document.Repository.Data;
-using Microsoft.VisualStudio.Web.CodeGeneration.Design;
-using Document.Repository.Services;
-using Microsoft.AspNetCore.Mvc.ModelBinding;
-using Document.Repository.Models.Entities;
 using Document.Repository.Models;
-using System.Security.Claims;
+using Document.Repository.Models.Entities;
+using Document.Repository.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.UI.Services;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Rendering;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.EntityFrameworkCore;
 
 namespace Document.Repository.Controllers
 {
     public class StudentsController : Controller
     {
+        private const string StaffRoles = "Admin,CollegeAdmin,SuperAdmin";
+        private static readonly string[] ImageExtensions = [".jpg", ".jpeg", ".png"];
+
         private readonly ApplicationDbContext _context;
         private readonly IFileService _fileService;
         private readonly UserManager<ApplicationUser> _userManager;
+        private readonly ICollegeScopeProvider _scopeProvider;
+        private readonly IEmailSender _emailSender;
 
-        public StudentsController(ApplicationDbContext context, IFileService fileService, UserManager<ApplicationUser> userManager)
+        public StudentsController(
+            ApplicationDbContext context,
+            IFileService fileService,
+            UserManager<ApplicationUser> userManager,
+            ICollegeScopeProvider scopeProvider,
+            IEmailSender emailSender)
         {
             _context = context;
             _fileService = fileService;
             _userManager = userManager;
+            _scopeProvider = scopeProvider;
+            _emailSender = emailSender;
         }
 
         // GET: Students
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
+        [Authorize(Roles = StaffRoles)]
         public async Task<IActionResult> Index(string searchString, string sortOrder)
         {
             ViewData["CurrentFilter"] = searchString;
-            ViewData["NameSortParam"] = String.IsNullOrEmpty(sortOrder) ? "name_desc" : "";
+            ViewData["NameSortParam"] = string.IsNullOrEmpty(sortOrder) ? "name_desc" : "";
             ViewData["RegSortParam"] = sortOrder == "reg" ? "reg_desc" : "reg";
             ViewData["CurrentSort"] = sortOrder;
 
-            var students = _context.Students
+            var scope = await _scopeProvider.GetAsync(User);
+            var students = scope.Filter(_context.Students)
                 .Include(s => s.Programme)
                     .ThenInclude(d => d.Department)
                         .ThenInclude(c => c.College)
-                .AsNoTracking()
-                .AsQueryable();
+                .AsNoTracking();
 
             if (!string.IsNullOrEmpty(searchString))
             {
@@ -64,30 +73,16 @@ namespace Document.Repository.Controllers
             return View(await students.ToListAsync());
         }
 
-
         // GET: Students/Details/5
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
+        [Authorize(Roles = StaffRoles)]
         public async Task<IActionResult> Details(int? id)
         {
-            if (id == null)
-            {
-                return NotFound();
-            }
-
-            var student = await _context.Students
-                .Include(s => s.Programme)
-                .ThenInclude(d => d.Department)
-                .ThenInclude(c => c.College)
-                .FirstOrDefaultAsync(m => m.Id == id);
-            if (student == null)
-            {
-                return NotFound();
-            }
-
-            return View(student);
+            var student = await FindAsync(id);
+            return student == null ? NotFound() : View(student);
         }
 
-        //Get: Departments : (from college)
+        // Departments of a college, for the dependent dropdown. Public names, needed by
+        // students choosing their own programme, so not limited to a staff member's college.
         [HttpGet]
         public async Task<IActionResult> GetDepartmentsByCollege(Guid collegeId)
         {
@@ -99,7 +94,6 @@ namespace Document.Repository.Controllers
             return Json(departments);
         }
 
-        //Get: Programmes : (from department)
         [HttpGet]
         public async Task<IActionResult> GetProgrammeByDepartment(int departmentId)
         {
@@ -113,66 +107,40 @@ namespace Document.Repository.Controllers
 
         // GET: Students/Create
         [Authorize(Roles = "Student")]
-        public IActionResult Create()
+        public async Task<IActionResult> Create()
         {
-            ViewData["ProgrammeId"] = new SelectList(_context.Programmes, "Id", "Name");
-            ViewData["CollegeId"] = new SelectList(_context.Colleges, "Id", "Name");
+            await PopulateListsAsync();
             return View();
         }
 
         // POST: Students/Create
-        // To protect from overposting attacks, enable the specific properties you want to bind to.
-        // For more details, see http://go.microsoft.com/fwlink/?LinkId=317598.
         [HttpPost]
         [ValidateAntiForgeryToken]
         [Authorize(Roles = "Student")]
-        public async Task<IActionResult> Create([Bind("Id,Name,RegistrationNumber,Semester,ProgrammeId,ProfilePicFile")] Student student)
+        public async Task<IActionResult> Create([Bind("Name,RegistrationNumber,Semester,ProgrammeId,ProfilePicFile")] Student student)
         {
-            // Check if a student with the same UserId already exists
-            var existingStudent = await _context.Students.FirstOrDefaultAsync(s => s.UserId == User.FindFirstValue(ClaimTypes.NameIdentifier));
-            if (existingStudent != null)
+            var userId = _userManager.GetUserId(User);
+            if (await _context.Students.AnyAsync(s => s.UserId == userId))
             {
-                TempData["ErrorMessage"] = "A student with the same user account already exists. Please use a different account.";
-                ViewData["ProgrammeId"] = new SelectList(_context.Programmes, "Id", "Name", student.ProgrammeId);
-                ViewData["CollegeId"] = new SelectList(_context.Colleges, "Id", "Name");
+                TempData["ErrorMessage"] = "Your account already has a student profile.";
+                await PopulateListsAsync(student.ProgrammeId);
                 return View(student);
             }
 
-            if (student.ProgrammeId == 0 || !_context.Programmes.Any(c => c.Id == student.ProgrammeId))
+            await ValidateProgrammeAsync(student.ProgrammeId);
+
+            if (ModelState.IsValid && await TrySaveProfilePicAsync(student.ProfilePicFile) is { Ok: true } picture)
             {
-                ModelState.AddModelError("ProgrammeId", "Please select a valid Program.");
-            }
-
-            if (ModelState.IsValid)
-            {
-                string[] allowedExtensions = { ".jpg", ".jpeg", ".png" };
-
-                if (student.ProfilePicFile != null)
-                {
-                    try
-                    {
-                        student.ProfilePic = await _fileService.SaveFileAsync(student.ProfilePicFile, "images/user", allowedExtensions);
-                    }
-                    catch (ArgumentException ex)
-                    {
-                        ModelState.AddModelError("ProfilePicFile", ex.Message);
-                        ViewData["ProgrammeId"] = new SelectList(_context.Programmes, "Id", "Name", student.ProgrammeId);
-                        ViewData["CollegeId"] = new SelectList(_context.Colleges, "Id", "Name");
-                        TempData["ErrorMessage"] = "Failed to upload the profile picture. Please try again.";
-                        return View(student);
-                    }
-                }
-
-                student.UserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+                student.ProfilePic = picture.Path;
+                student.UserId = userId;
                 _context.Add(student);
-                await _context.SaveChangesAsync();
+                await SaveOrDiscardAsync(picture.Path);
 
                 TempData["SuccessMessage"] = "Student has been successfully added!";
                 return RedirectToAction(nameof(Create));
             }
 
-            ViewData["ProgrammeId"] = new SelectList(_context.Programmes, "Id", "Name", student.ProgrammeId);
-            ViewData["CollegeId"] = new SelectList(_context.Colleges, "Id", "Name");
+            await PopulateListsAsync(student.ProgrammeId);
             TempData["ErrorMessage"] = "Failed to add the student. Please check the form and try again.";
             return View(student);
         }
@@ -181,31 +149,26 @@ namespace Document.Repository.Controllers
         // Admin flow: creates a student login account AND its profile in one step.
         // Deliberately separate from Create above, which is student self-registration and
         // always assigns the profile to whoever is currently signed in.
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
-        public IActionResult CreateForUser()
+        [Authorize(Roles = StaffRoles)]
+        public async Task<IActionResult> CreateForUser()
         {
-            ViewData["CollegeId"] = new SelectList(_context.Colleges, "Id", "Name");
-            ViewData["ProgrammeId"] = new SelectList(_context.Programmes, "Id", "Name");
+            await PopulateListsAsync();
             return View();
         }
 
         // POST: Students/CreateForUser
         [HttpPost]
         [ValidateAntiForgeryToken]
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
+        [Authorize(Roles = StaffRoles)]
         public async Task<IActionResult> CreateForUser(CreateStudentAccountViewModel model)
         {
             // Validate everything before creating anything. Creating the account first and
             // discovering a problem afterwards would strand a half-registered login.
-            if (model.ProgrammeId == 0 || !_context.Programmes.Any(p => p.Id == model.ProgrammeId))
-            {
-                ModelState.AddModelError(nameof(model.ProgrammeId), "Please select a valid Program.");
-            }
+            await ValidateProgrammeAsync(model.ProgrammeId);
 
             if (!string.IsNullOrWhiteSpace(model.Email))
             {
-                var normalisedEmail = model.Email.Trim();
-                var existingUser = await _userManager.FindByEmailAsync(normalisedEmail);
+                var existingUser = await _userManager.FindByEmailAsync(model.Email.Trim());
 
                 if (existingUser != null)
                 {
@@ -218,7 +181,7 @@ namespace Document.Repository.Controllers
 
             if (!ModelState.IsValid)
             {
-                return RedisplayCreateForUser(model);
+                return await RedisplayCreateForUserAsync(model);
             }
 
             var user = new ApplicationUser { UserName = model.Email.Trim(), Email = model.Email.Trim() };
@@ -226,42 +189,24 @@ namespace Document.Repository.Controllers
 
             if (!createResult.Succeeded)
             {
-                foreach (var error in createResult.Errors)
-                {
-                    ModelState.AddModelError(string.Empty, error.Description);
-                }
-
-                return RedisplayCreateForUser(model);
+                AddErrors(createResult);
+                return await RedisplayCreateForUserAsync(model);
             }
 
             // The new account must be able to sign in and reach its own profile.
             var roleResult = await _userManager.AddToRoleAsync(user, "Student");
             if (!roleResult.Succeeded)
             {
-                foreach (var error in roleResult.Errors)
-                {
-                    ModelState.AddModelError(string.Empty, error.Description);
-                }
-
+                AddErrors(roleResult);
                 await _userManager.DeleteAsync(user);
-                return RedisplayCreateForUser(model);
+                return await RedisplayCreateForUserAsync(model);
             }
 
-            string[] allowedExtensions = { ".jpg", ".jpeg", ".png" };
-            string? profilePic = null;
-
-            if (model.ProfilePicFile != null)
+            var picture = await TrySaveProfilePicAsync(model.ProfilePicFile);
+            if (!picture.Ok)
             {
-                try
-                {
-                    profilePic = await _fileService.SaveFileAsync(model.ProfilePicFile, "images/user", allowedExtensions);
-                }
-                catch (ArgumentException ex)
-                {
-                    ModelState.AddModelError(nameof(model.ProfilePicFile), ex.Message);
-                    await _userManager.DeleteAsync(user);
-                    return RedisplayCreateForUser(model);
-                }
+                await _userManager.DeleteAsync(user);
+                return await RedisplayCreateForUserAsync(model);
             }
 
             var newStudent = new Student
@@ -270,7 +215,7 @@ namespace Document.Repository.Controllers
                 RegistrationNumber = model.RegistrationNumber,
                 Semester = model.Semester,
                 ProgrammeId = model.ProgrammeId,
-                ProfilePic = profilePic,
+                ProfilePic = picture.Path,
                 UserId = user.Id
             };
 
@@ -278,67 +223,44 @@ namespace Document.Repository.Controllers
 
             try
             {
-                await _context.SaveChangesAsync();
+                await SaveOrDiscardAsync(picture.Path);
             }
             catch
             {
-                // Do not leave the account behind if the profile could not be stored.
-                if (profilePic != null)
-                {
-                    _fileService.DeleteFile(profilePic);
-                }
-
+                // Do not leave the account behind if the profile could not be stored. The
+                // unsaved profile must be dropped first or this save would retry it.
+                _context.Entry(newStudent).State = EntityState.Detached;
                 await _userManager.DeleteAsync(user);
                 throw;
             }
 
-            TempData["SuccessMessage"] = $"Student account '{user.Email}' has been created successfully!";
+            await SendConfirmationAsync(user);
+
+            TempData["FlashSuccess"] = _userManager.Options.SignIn.RequireConfirmedEmail
+                ? $"Account '{user.Email}' created. The student must confirm it from the email we sent before signing in."
+                : $"Student account '{user.Email}' has been created successfully!";
             return RedirectToAction(nameof(Index));
         }
 
-        private IActionResult RedisplayCreateForUser(CreateStudentAccountViewModel model)
-        {
-            ViewData["CollegeId"] = new SelectList(_context.Colleges, "Id", "Name");
-            ViewData["ProgrammeId"] = new SelectList(_context.Programmes, "Id", "Name", model.ProgrammeId);
-            TempData["ErrorMessage"] = "Failed to add the student. Please check the form and try again.";
-            return View(model);
-        }
-
-
         // GET: Students/Edit/5
-        [Authorize(Roles = "Student")]
+        [Authorize(Roles = "Student," + StaffRoles)]
         [HttpGet]
         public async Task<IActionResult> Edit(int? id)
         {
-            if (id == null)
-            {
-                return NotFound();
-            }
-
-            var student = await _context.Students
-                .Include(p => p.Programme)
-                .ThenInclude(d => d.Department)
-                .ThenInclude(d => d.College)
-                .ThenInclude(c => c.Departments)
-                .Include(p => p.Programme.Department.Programmes)
-                .FirstOrDefaultAsync(p => p.Id == id);
+            var student = await FindAsync(id);
             if (student == null)
             {
                 return NotFound();
             }
-            ViewData["ProgrammeId"] = new SelectList(_context.Programmes, "Id", "Name", student.ProgrammeId);
-            ViewData["CollegeId"] = new SelectList(_context.Colleges, "Id", "Name");
-            ViewData["SiblingDepartments"] = new SelectList(student.Programme.Department.College.Departments, "Id", "Name", student.Programme.DepartmentId);
-            ViewData["SiblingProgrammes"] = new SelectList(student.Programme.Department.Programmes, "Id", "Name", student.ProgrammeId);
+
+            await PopulateListsAsync(student.ProgrammeId, student.Programme);
             return View(student);
         }
 
         // POST: Students/Edit/5
-        // To protect from overposting attacks, enable the specific properties you want to bind to.
-        // For more details, see http://go.microsoft.com/fwlink/?LinkId=317598.
         [HttpPost]
         [ValidateAntiForgeryToken]
-        [Authorize(Roles = "Student")]
+        [Authorize(Roles = "Student," + StaffRoles)]
         public async Task<IActionResult> Edit(int id, [Bind("Id,Name,RegistrationNumber,Semester,ProgrammeId,ProfilePicFile")] Student student)
         {
             if (id != student.Id)
@@ -346,129 +268,181 @@ namespace Document.Repository.Controllers
                 return NotFound();
             }
 
-            // CRITICAL SECURITY: Verify the student belongs to the current user
-            var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var existingStudent = await _context.Students.FindAsync(id);
-            
-            if (existingStudent == null || existingStudent.UserId != currentUserId)
-            {
-                return Forbid(); // Prevent users from editing other students' profiles
-            }
-
-            student.ProfilePic = existingStudent.ProfilePic;
-
-            if (student.ProgrammeId == 0 || !_context.Programmes.Any(c => c.Id == student.ProgrammeId))
-            {
-                ModelState.AddModelError("ProgrammeId", "Please select a valid Program.");
-            }
-
-            var programme = await _context.Programmes
-                .Include(p => p.Department)
-                .ThenInclude(d => d.College)
-                .ThenInclude(c => c.Departments)
-                .FirstOrDefaultAsync(p => p.Id == student.ProgrammeId);
-
-            if (ModelState.IsValid)
-            {
-                try
-                {
-                    string[] allowedExtensions = { ".jpg", ".jpeg", ".png" };
-                    var previousProfilePic = existingStudent.ProfilePic;
-
-                    if (student.ProfilePicFile != null)
-                    {
-                        try
-                        {
-                            // Delete the old file if a new one is uploaded
-                            if (!string.IsNullOrEmpty(previousProfilePic))
-                            {
-                                _fileService.DeleteFile(previousProfilePic);
-                            }
-
-                            // Save the new file
-                            existingStudent.ProfilePic = await _fileService.SaveFileAsync(student.ProfilePicFile, "images/user", allowedExtensions);
-                        }
-                        catch (ArgumentException ex)
-                        {
-                            ModelState.AddModelError("ProfilePicFile", ex.Message);
-                            ViewData["ProgrammeId"] = new SelectList(_context.Programmes, "Id", "Name", student.ProgrammeId);
-                            ViewData["CollegeId"] = new SelectList(_context.Colleges, "Id", "Name");
-                            ViewData["DepartmentId"] = new SelectList(_context.Departments, "Id", "Name", programme?.DepartmentId);
-                            ViewData["SiblingDepartments"] = new SelectList(programme?.Department?.College?.Departments ?? new List<Department>(), "Id", "Name", programme?.DepartmentId);
-                            ViewData["SiblingProgrammes"] = new SelectList(programme?.Department?.Programmes ?? new List<Programme>(), "Id", "Name", student.ProgrammeId);
-                            return View(student);
-                        }
-                    }
-
-                    existingStudent.Name = student.Name;
-                    existingStudent.RegistrationNumber = student.RegistrationNumber;
-                    existingStudent.Semester = student.Semester;
-                    existingStudent.ProgrammeId = student.ProgrammeId;
-
-                    await _context.SaveChangesAsync();
-                }
-                catch (DbUpdateConcurrencyException)
-                {
-                    if (!StudentExists(student.Id))
-                    {
-                        return NotFound();
-                    }
-                    else
-                    {
-                        throw;
-                    }
-                }
-                return RedirectToAction(nameof(Index));
-            }
-            ViewData["ProgrammeId"] = new SelectList(_context.Programmes, "Id", "Name", student.ProgrammeId);
-            ViewData["CollegeId"] = new SelectList(_context.Colleges, "Id", "Name");
-            ViewData["DepartmentId"] = new SelectList(_context.Departments, "Id", "Name", programme?.DepartmentId);
-            ViewData["SiblingDepartments"] = new SelectList(programme?.Department?.College?.Departments ?? new List<Department>(), "Id", "Name", programme?.DepartmentId);
-            ViewData["SiblingProgrammes"] = new SelectList(programme?.Department?.Programmes ?? new List<Programme>(), "Id", "Name", student.ProgrammeId);
-            return View(student);
-        }
-
-        // GET: Students/Delete/5
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
-        public async Task<IActionResult> Delete(int? id)
-        {
-            if (id == null)
+            var existing = await FindAsync(id);
+            if (existing == null)
             {
                 return NotFound();
             }
 
-            var student = await _context.Students
-                .Include(s => s.Programme)
-                .ThenInclude(d => d.Department)
-                .ThenInclude(c => c.College)
-                .FirstOrDefaultAsync(m => m.Id == id);
+            await ValidateProgrammeAsync(student.ProgrammeId);
+
+            if (ModelState.IsValid && await TrySaveProfilePicAsync(student.ProfilePicFile) is { Ok: true } picture)
+            {
+                existing.Name = student.Name;
+                existing.RegistrationNumber = student.RegistrationNumber;
+                existing.Semester = student.Semester;
+                existing.ProgrammeId = student.ProgrammeId;
+
+                string? replaced = null;
+                if (picture.Path != null)
+                {
+                    replaced = existing.ProfilePic;
+                    existing.ProfilePic = picture.Path;
+                }
+
+                await SaveOrDiscardAsync(picture.Path);
+                _fileService.TryDeleteFiles(replaced);
+
+                return User.IsStaff() ? RedirectToAction(nameof(Index)) : RedirectToAction("Profile", "User");
+            }
+
+            student.ProfilePic = existing.ProfilePic;
+            student.Programme = existing.Programme;
+            await PopulateListsAsync(student.ProgrammeId, existing.Programme);
+            return View(student);
+        }
+
+        // POST: Students/Delete/5
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        [Authorize(Roles = StaffRoles)]
+        public async Task<IActionResult> Delete(int id)
+        {
+            var student = await FindAsync(id);
             if (student == null)
             {
                 return NotFound();
             }
 
-            return View(student);
-        }
-
-        // POST: Students/Delete/5
-        [HttpPost, ActionName("Delete")]
-        [ValidateAntiForgeryToken]
-        [Authorize(Roles = "Admin,CollegeAdmin,SuperAdmin")]
-        public async Task<IActionResult> DeleteConfirmed(int id)
-        {
-            var student = await _context.Students.FindAsync(id);
-            if (student != null)
+            if (await _context.Projects.AnyAsync(p => p.StudentId == id))
             {
-                _context.Students.Remove(student);
-                await _context.SaveChangesAsync();
+                TempData["FlashError"] = $"'{student.Name}' still has projects. Delete them first.";
+                return RedirectToAction(nameof(Index));
             }
+
+            _context.Students.Remove(student);
+            await _context.SaveChangesAsync();
+            _fileService.TryDeleteFiles(student.ProfilePic);
 
             return RedirectToAction(nameof(Index));
         }
 
-        private bool StudentExists(int id)
+        /// <summary>Staff: students of the colleges they manage. Students: themselves.</summary>
+        private async Task<Student?> FindAsync(int? id)
         {
-            return _context.Students.Any(e => e.Id == id);
+            IQueryable<Student> students;
+            if (User.IsStaff())
+            {
+                students = (await _scopeProvider.GetAsync(User)).Filter(_context.Students);
+            }
+            else
+            {
+                var userId = _userManager.GetUserId(User);
+                students = _context.Students.Where(s => s.UserId == userId);
+            }
+
+            return await students
+                .Include(s => s.Programme)
+                .ThenInclude(p => p.Department)
+                .ThenInclude(d => d.College)
+                .FirstOrDefaultAsync(s => s.Id == id);
+        }
+
+        /// <summary>
+        /// What the user may place a student in: a student can choose any college, staff only
+        /// the ones they manage.
+        /// </summary>
+        private async Task<CollegeScope> SelectionScopeAsync() =>
+            User.IsStaff() ? await _scopeProvider.GetAsync(User) : new CollegeScope(true, null);
+
+        private async Task ValidateProgrammeAsync(int programmeId)
+        {
+            var scope = await SelectionScopeAsync();
+            if (!await scope.Filter(_context.Programmes).AnyAsync(p => p.Id == programmeId))
+            {
+                ModelState.AddModelError("ProgrammeId", "Please select a valid Program.");
+            }
+        }
+
+        private async Task PopulateListsAsync(int? programmeId = null, Programme? current = null)
+        {
+            var scope = await SelectionScopeAsync();
+            var programmes = await scope.Filter(_context.Programmes).AsNoTracking().ToListAsync();
+
+            ViewData["ProgrammeId"] = new SelectList(programmes, "Id", "Name", programmeId);
+            ViewData["CollegeId"] = new SelectList(
+                await scope.Filter(_context.Colleges).AsNoTracking().ToListAsync(), "Id", "Name");
+
+            if (current != null)
+            {
+                var collegeId = current.Department!.CollegeId;
+                ViewData["SiblingDepartments"] = new SelectList(
+                    await _context.Departments.AsNoTracking().Where(d => d.CollegeId == collegeId).ToListAsync(),
+                    "Id", "Name", current.DepartmentId);
+                ViewData["SiblingProgrammes"] = new SelectList(
+                    programmes.Where(p => p.DepartmentId == current.DepartmentId), "Id", "Name", programmeId);
+            }
+        }
+
+        private async Task<(bool Ok, string? Path)> TrySaveProfilePicAsync(IFormFile? file)
+        {
+            if (file == null)
+            {
+                return (true, null);
+            }
+
+            try
+            {
+                return (true, await _fileService.SaveFileAsync(file, "images/user", ImageExtensions));
+            }
+            catch (ArgumentException ex)
+            {
+                ModelState.AddModelError("ProfilePicFile", ex.Message);
+                return (false, null);
+            }
+        }
+
+        private async Task SaveOrDiscardAsync(string? newFile)
+        {
+            try
+            {
+                await _context.SaveChangesAsync();
+            }
+            catch
+            {
+                _fileService.TryDeleteFiles(newFile);
+                throw;
+            }
+        }
+
+        private async Task SendConfirmationAsync(ApplicationUser user)
+        {
+            var token = await _userManager.GenerateEmailConfirmationTokenAsync(user);
+            var code = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(token));
+            var callbackUrl = Url.Page(
+                "/Account/ConfirmEmail",
+                pageHandler: null,
+                values: new { area = "Identity", userId = user.Id, code },
+                protocol: Request.Scheme)!;
+
+            await _emailSender.SendEmailAsync(user.Email!, "Confirm your email",
+                "An FWU Central E-Library account has been created for you. " +
+                $"Please confirm it by <a href='{HtmlEncoder.Default.Encode(callbackUrl)}'>clicking here</a>.");
+        }
+
+        private void AddErrors(IdentityResult result)
+        {
+            foreach (var error in result.Errors)
+            {
+                ModelState.AddModelError(string.Empty, error.Description);
+            }
+        }
+
+        private async Task<IActionResult> RedisplayCreateForUserAsync(CreateStudentAccountViewModel model)
+        {
+            await PopulateListsAsync(model.ProgrammeId);
+            TempData["ErrorMessage"] = "Failed to add the student. Please check the form and try again.";
+            return View(nameof(CreateForUser), model);
         }
     }
 }

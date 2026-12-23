@@ -1,4 +1,4 @@
-﻿@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers
+@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -75,11 +75,11 @@
                                 </a>
                                 <div id="collapseOne" class="collapse" aria-labelledby="headingOne" data-bs-parent="#accordionSidebar">
                                     <div class="bg-white py-2 collapse-inner rounded">
+                                        <a class="collapse-item text-dark" asp-controller="Colleges" asp-action="Index">College List</a>
                                         @if (User.IsInRole("Admin") || User.IsInRole("SuperAdmin"))
                                         {
-                                            <a class="collapse-item text-dark" asp-controller="Colleges" asp-action="Index">College List</a>
+                                            <a class="collapse-item text-dark" asp-controller="Colleges" asp-action="Create">Add College</a>
                                         }
-                                        <a class="collapse-item text-dark" asp-controller="Colleges" asp-action="Create">Add College</a>
                                     </div>
                                 </div>
                             </li>
@@ -175,7 +175,10 @@
                                 <div id="collapseSix" class="collapse" aria-labelledby="headingOne" data-bs-parent="#accordionSidebar">
                                     <div class="bg-white py-2 collapse-inner rounded">
                                         <a class="collapse-item text-dark" asp-controller="TagCategories" asp-action="Index">Tag Category List</a>
-                                        <a class="collapse-item text-dark" asp-controller="TagCategories" asp-action="Create">Add Tag Category</a>
+                                        @if (User.IsInRole("Admin") || User.IsInRole("SuperAdmin"))
+                                        {
+                                            <a class="collapse-item text-dark" asp-controller="TagCategories" asp-action="Create">Add Tag Category</a>
+                                        }
 
                                     </div>
                                 </div>
@@ -192,7 +195,10 @@
                                 <div id="collapseSeven" class="collapse" aria-labelledby="headingOne" data-bs-parent="#accordionSidebar">
                                     <div class="bg-white py-2 collapse-inner rounded">
                                         <a class="collapse-item text-dark" asp-controller="Tags" asp-action="Index">Tag  List</a>
-                                        <a class="collapse-item text-dark" asp-controller="Tags" asp-action="Create">Add Tag </a>
+                                        @if (User.IsInRole("Admin") || User.IsInRole("SuperAdmin"))
+                                        {
+                                            <a class="collapse-item text-dark" asp-controller="Tags" asp-action="Create">Add Tag </a>
+                                        }
 
                                     </div>
                                 </div>
@@ -247,6 +253,14 @@
                         </div>
                     </div>
                 </div>
+                @if (TempData["FlashSuccess"] is string flashSuccess)
+                {
+                    <div class="alert alert-success" role="status">@flashSuccess</div>
+                }
+                @if (TempData["FlashError"] is string flashError)
+                {
+                    <div class="alert alert-danger" role="alert">@flashError</div>
+                }
                 @RenderBody()
 
             </div>

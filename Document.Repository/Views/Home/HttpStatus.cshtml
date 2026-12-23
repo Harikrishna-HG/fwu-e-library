@@ -1,0 +1,19 @@
+@model int
+@{
+    var (title, message) = Model switch
+    {
+        400 => ("Request not accepted", "The page may have been open too long. Go back, reload it and try again."),
+        401 or 403 => ("Access denied", "Your account does not have access to this page."),
+        404 => ("Page not found", "The page or file does not exist, or is no longer available."),
+        413 => ("Upload too large", "The files are larger than the library accepts."),
+        429 => ("Too many requests", "Please wait a minute and try again."),
+        _ => ("Something went wrong", "Please try again in a few minutes.")
+    };
+    ViewData["Title"] = title;
+}
+
+<div class="container py-5 text-center">
+    <h1 class="h2">@title</h1>
+    <p>@message</p>
+    <a class="btn btn-primary" asp-area="" asp-controller="Home" asp-action="Index">Go to the home page</a>
+</div>

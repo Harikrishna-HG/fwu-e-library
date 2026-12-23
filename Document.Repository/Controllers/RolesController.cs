@@ -1,8 +1,9 @@
-﻿using Document.Repository.Data;
+using Document.Repository.Data;
 using Document.Repository.ViewModels;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.EntityFrameworkCore;
 
 namespace Document.Repository.Controllers
@@ -76,17 +77,14 @@ namespace Document.Repository.Controllers
                 return NotFound("User not found");
             }
 
-            var roles = await _roleManager.Roles.Select(r => r.Name).ToListAsync();
-            var userRoles = await _userManager.GetRolesAsync(user);
-
             var model = new RoleAssignmentViewModel
             {
                 UserId = user.Id,
-                UserName = user.UserName,
-                AvailableRoles = roles,
-                SelectedRoles = userRoles.ToList()
+                SelectedRoles = [.. await _userManager.GetRolesAsync(user)],
+                CollegeId = user.CollegeId
             };
 
+            await PopulateAsync(model, user);
             return View(model);
         }
 
@@ -101,18 +99,61 @@ namespace Document.Repository.Controllers
                 return NotFound("User not found");
             }
 
-            // Remove all existing roles
-            var currentRoles = await _userManager.GetRolesAsync(user);
-            await _userManager.RemoveFromRolesAsync(user, currentRoles);
-
-            // Add the selected role
-            if (model.SelectedRoles != null && model.SelectedRoles.Any())
+            var selected = model.SelectedRoles ?? [];
+            var knownRoles = await _roleManager.Roles.Select(r => r.Name!).ToListAsync();
+            if (selected.Except(knownRoles).Any())
             {
-                await _userManager.AddToRolesAsync(user, model.SelectedRoles);
+                ModelState.AddModelError(nameof(model.SelectedRoles), "Please select valid roles.");
             }
 
-            return RedirectToAction("Index"); // Redirect to the list of users or admin dashboard
+            var isCollegeAdmin = selected.Contains("CollegeAdmin");
+            if (isCollegeAdmin && !await _context.Colleges.AnyAsync(c => c.Id == model.CollegeId))
+            {
+                ModelState.AddModelError(nameof(model.CollegeId), "Select the college this CollegeAdmin manages.");
+            }
+
+            if (!ModelState.IsValid)
+            {
+                model.SelectedRoles = selected;
+                await PopulateAsync(model, user);
+                return View(model);
+            }
+
+            var currentRoles = await _userManager.GetRolesAsync(user);
+            user.CollegeId = isCollegeAdmin ? model.CollegeId : null;
+
+            // Only touch what changed, and stop at the first failure rather than carrying on
+            // with a half-applied assignment.
+            var result = await _userManager.UpdateAsync(user);
+            if (result.Succeeded)
+            {
+                result = await _userManager.AddToRolesAsync(user, selected.Except(currentRoles));
+            }
+            if (result.Succeeded)
+            {
+                result = await _userManager.RemoveFromRolesAsync(user, currentRoles.Except(selected));
+            }
+
+            if (!result.Succeeded)
+            {
+                foreach (var error in result.Errors)
+                {
+                    ModelState.AddModelError(string.Empty, error.Description);
+                }
+                model.SelectedRoles = selected;
+                await PopulateAsync(model, user);
+                return View(model);
+            }
+
+            return RedirectToAction(nameof(Index));
         }
 
+        private async Task PopulateAsync(RoleAssignmentViewModel model, ApplicationUser user)
+        {
+            model.UserName = user.UserName;
+            model.AvailableRoles = await _roleManager.Roles.Select(r => r.Name!).ToListAsync();
+            model.Colleges = new SelectList(
+                await _context.Colleges.OrderBy(c => c.Name).ToListAsync(), "Id", "Name", model.CollegeId);
+        }
     }
 }

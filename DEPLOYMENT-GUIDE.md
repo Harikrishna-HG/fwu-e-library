@@ -1,310 +1,119 @@
-# ?? PRODUCTION DEPLOYMENT CHECKLIST
+# Deployment guide
 
-## ? Security Hardening Completed
+These steps apply to any host that can run .NET 10: IIS, Azure App Service, or a Linux server.
 
-### Critical Vulnerabilities Fixed:
-1. ? Connection strings moved to environment variables
-2. ? File upload security with MIME type validation
-3. ? Strong password policies enforced
-4. ? Account lockout policies enabled
-5. ? Security headers added (CSP, X-Frame-Options, etc.)
-6. ? HTTPS enforcement
-7. ? Rate limiting implemented
-8. ? Global exception handler added
-9. ? Authorization fixed on all POST actions
-10. ? Input validation & sanitization
-11. ? Database indexes added for performance
-12. ? Cascade delete behaviors configured
-13. ? Authorization bypass prevention (Students/Projects)
-14. ? Unapproved project exposure fixed
-15. ? CSRF protection enabled globally
+## What you need
 
----
+- A domain name with an HTTPS certificate. Sign-in does not work over plain HTTP.
+- A SQL Server database.
+- An SMTP account. New users cannot sign in until they confirm by email.
+- Two folders **outside** the application folder that the app can write to: one for uploads and one
+  for keys.
 
-## ?? DEPLOYMENT STEPS
+## 1. Get the build
 
-### 1. Environment Configuration
+Every successful CI run has an artifact named `fwu-e-library` containing:
 
-Create these environment variables in your production environment (Azure App Service / IIS):
+- `app/`: the published application
+- `migrate.sql`: a script that brings any earlier database up to date, and is safe to run again
 
-```
-SQL_SERVER=your-sql-server.database.windows.net
-SQL_DATABASE=Document.Repository.Db
-SQL_USER=your-admin-username
-SQL_PASSWORD=your-strong-password
-
-APPINSIGHTS_KEY=your-application-insights-key
-```
-
-### 2. Azure App Service Settings
+To build it yourself:
 
 ```bash
-# Connection String
-az webapp config connection-string set \
-  --name your-app-name \
-  --resource-group your-rg \
-  --connection-string-type SQLAzure \
-  --settings DefaultConnection='Server=#{SQL_SERVER}#;Database=#{SQL_DATABASE}#;User Id=#{SQL_USER}#;Password=#{SQL_PASSWORD}#;Encrypt=True;'
+dotnet publish Document.Repository -c Release -o publish/app
+cd Document.Repository && dotnet tool restore
+dotnet ef migrations script --idempotent -o ../publish/migrate.sql
 ```
 
-### 3. Database Migration
+## 2. Settings
+
+Supply these as environment variables. Never commit them.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `ASPNETCORE_ENVIRONMENT` | | `Production`, which is also the default |
+| `ConnectionStrings__DefaultConnection` | Yes | SQL Server connection string |
+| `AllowedHosts` | Yes | The site's host names, separated by `;`. `*` is refused, because emailed links are built from the host name |
+| `Email__Host` | Yes | SMTP server |
+| `Email__FromAddress` | Yes | Sender address |
+| `Email__Port` | | Default `587` |
+| `Email__UserName`, `Email__Password` | | SMTP sign-in |
+| `Email__Security` | | `StartTls` (default), `SslOnConnect` for port 465, or `None` for a trusted local relay |
+| `Email__FromName` | | Default `FWU Central E-Library` |
+| `Storage__RootPath` | Strongly advised | Folder for uploads. The default is `wwwroot`, which a redeploy may replace |
+| `DataProtection__KeysPath` | Strongly advised | Folder for sign-in keys. If keys are lost, everyone is signed out and emailed links stop working. Keep it private |
+| `ReverseProxy__KnownProxies__0` | If proxied from another machine | IP address of the proxy |
+| `ReverseProxy__KnownNetworks__0` | If proxied from another machine | Proxy network, such as `10.0.0.0/8` |
+| `Seed__SuperAdminEmail` | First deploy | See step 5 |
+| `RateLimiting__RequestsPerMinute` | | Page requests per IP address, default `300` |
+| `RateLimiting__AccountPostsPerMinute` | | Sign-in and registration attempts per IP address, default `30` |
+
+The app stops at startup with an explanation if a required setting is missing.
+
+**Campus networks:** if many people share one public IP address, they share its rate limits. Raise
+both limits if users report "Too many requests".
+
+**Behind a proxy:** a proxy on the same machine is trusted automatically. For any other, set the
+proxy variables. Otherwise the app cannot see that requests used HTTPS, which causes redirect loops,
+and every visitor counts as one IP address. On Azure App Service, set
+`ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` instead.
+
+## 3. Database
+
+Back up the database, then run `migrate.sql` against it before starting the new version:
 
 ```bash
-# Run migrations on production database
-dotnet ef database update --connection "your-production-connection-string"
+sqlcmd -S <server> -d <database> -I -b -i migrate.sql
 ```
 
-### 4. Create SuperAdmin User
+`-I` is needed for the script's filtered indexes, and `-b` stops at the first error.
 
-After first user registers, run this SQL script:
+**Upgrading from a version without `CollegeId`:** each CollegeAdmin is now limited to one college. The
+script assigns those who created exactly one college. Everyone else sees no data until a SuperAdmin
+assigns their college in Role Management.
 
-```sql
--- Replace with your email
-DECLARE @UserEmail NVARCHAR(256) = 'your-email@example.com';
-DECLARE @UserId NVARCHAR(450);
-DECLARE @SuperAdminRoleId NVARCHAR(450);
+## 4. Start the app
 
-SELECT @UserId = Id FROM AspNetUsers WHERE Email = @UserEmail;
-SELECT @SuperAdminRoleId = Id FROM AspNetRoles WHERE Name = 'SuperAdmin';
+- **IIS:** install the .NET 10 Hosting Bundle and point a site at `app/`. The application pool identity
+  needs write access to the uploads and keys folders.
+- **Linux:** run `dotnet Document.Repository.dll` as a service behind a proxy such as nginx. Set
+  nginx's `client_max_body_size` to `100m` so it accepts the same upload size as the app.
+- **Azure App Service:** deploy `app/`. Put uploads and keys under `/home/data`
+  (`D:\home\data` on Windows), which survives redeploys.
 
-IF NOT EXISTS (SELECT 1 FROM AspNetUserRoles WHERE UserId = @UserId AND RoleId = @SuperAdminRoleId)
-BEGIN
-    INSERT INTO AspNetUserRoles (UserId, RoleId) VALUES (@UserId, @SuperAdminRoleId);
-    
-    -- Remove Student role if exists
-    DECLARE @StudentRoleId NVARCHAR(450);
-    SELECT @StudentRoleId = Id FROM AspNetRoles WHERE Name = 'Student';
-    DELETE FROM AspNetUserRoles WHERE UserId = @UserId AND RoleId = @StudentRoleId;
-END
-```
+**Existing uploads:** when you first set `Storage__RootPath`, copy the `uploads`, `notice`,
+`SliderImages` and `images/user` folders from the old `wwwroot` into it.
 
-### 5. Azure Configuration
+The app keeps uploads on local disk, so run one instance, or give all instances the same shared
+folders.
 
-**In Azure Portal ? Configuration ? Application Settings:**
+## 5. Create the first SuperAdmin
 
-| Setting | Value |
-|---------|-------|
-| ASPNETCORE_ENVIRONMENT | Production |
-| WEBSITE_LOAD_CERTIFICATES | * |
-| WEBSITE_DYNAMIC_CACHE | 0 |
+1. Register on the site and confirm the email.
+2. Set `Seed__SuperAdminEmail` to that address and restart.
 
-**In Azure Portal ? TLS/SSL Settings:**
-- ? HTTPS Only: ON
-- ? Minimum TLS Version: 1.2
+This only acts while no SuperAdmin exists.
 
-### 6. File Storage Configuration
+## 6. Check it works
 
-Create these folders in Azure Storage or keep in wwwroot:
+- `/health/live` returns `Healthy` when the process is running.
+- `/health/ready` returns `Healthy` when the database is reachable as well. Use this for monitoring.
+  Probes must send a host name listed in `AllowedHosts`.
+- Register a test account and confirm that the email arrives.
+- Submit a project with a PDF, approve it, and open it while signed out.
 
-```
-wwwroot/
-??? uploads/
-??? uploads/thumbnails/
-??? SliderImages/
-??? notice/
-??? images/user/
-```
+## Backups
 
-### 7. Build & Publish
+Back up these three together, daily:
 
-```bash
-# Build in Release mode
-dotnet build --configuration Release
+1. The database
+2. The uploads folder
+3. The keys folder
 
-# Publish
-dotnet publish --configuration Release --output ./publish
+Practise a restore before going live.
 
-# Or use Visual Studio:
-# Right-click project ? Publish ? Azure App Service
-```
+## Rolling back
 
----
-
-## ??? SECURITY CONFIGURATIONS
-
-### Password Requirements (Already Configured)
-- Minimum length: 8 characters
-- Requires: Uppercase, Lowercase, Digit, Special Character
-- Unique characters: 4
-
-### Lockout Policy
-- Failed attempts allowed: 5
-- Lockout duration: 15 minutes
-
-### Cookie Settings
-- HttpOnly: true
-- Secure: Always
-- SameSite: Strict
-- Expiration: 2 hours (sliding)
-
-### File Upload Limits
-- Images: 10MB max
-- Documents: 50MB max
-- Allowed types: .jpg, .jpeg, .png, .pdf (with MIME validation)
-
-### Rate Limiting
-- 100 requests per IP per minute
-- Automatic cleanup of old entries
-
----
-
-## ?? MONITORING
-
-### Application Insights (Recommended)
-
-Add to `appsettings.Production.json`:
-
-```json
-{
-  "ApplicationInsights": {
-    "InstrumentationKey": "your-key-here"
-  },
-  "Logging": {
-    "ApplicationInsights": {
-      "LogLevel": {
-        "Default": "Information"
-      }
-    }
-  }
-}
-```
-
-### Health Checks
-
-Monitor these endpoints:
-- `/` - Homepage
-- `/Identity/Account/Login` - Authentication
-- Database connectivity
-
----
-
-## ?? TESTING CHECKLIST
-
-### Security Tests
-- [ ] Try SQL injection in search
-- [ ] Try uploading .exe file as image
-- [ ] Try accessing unapproved projects
-- [ ] Try editing another user's profile
-- [ ] Try accessing admin pages as student
-- [ ] Test rate limiting (>100 requests/min)
-- [ ] Verify HTTPS enforcement
-- [ ] Check security headers in browser dev tools
-
-### Functional Tests
-- [ ] User registration & email confirmation
-- [ ] Login/Logout
-- [ ] Student profile creation
-- [ ] Project submission with files
-- [ ] Project approval workflow
-- [ ] Notice creation
-- [ ] Slider image upload
-- [ ] Search functionality
-- [ ] Tag filtering
-- [ ] Pagination
-
-### Performance Tests
-- [ ] Page load times < 3 seconds
-- [ ] Search response < 1 second
-- [ ] File upload success rate
-- [ ] Concurrent users (50+)
-
----
-
-## ?? POST-DEPLOYMENT
-
-### Immediate Actions
-1. Verify HTTPS is working
-2. Test user registration
-3. Create first SuperAdmin user
-4. Test file uploads
-5. Monitor error logs for 24 hours
-
-### Daily Monitoring
-- Check Application Insights for errors
-- Monitor file storage usage
-- Review failed login attempts
-- Check rate limiting logs
-
-### Weekly Tasks
-- Review user roles
-- Clean up old notices
-- Database backup verification
-- Security header validation
-
----
-
-## ?? SECURITY BEST PRACTICES
-
-### Never Commit:
-- ? `appsettings.Production.json`
-- ? `appsettings.Development.json` (if contains secrets)
-- ? Connection strings
-- ? API keys
-- ? Passwords
-- ? User uploads folder
-
-### Regular Updates:
-- Update NuGet packages monthly
-- Review security advisories
-- Test backups monthly
-- Rotate passwords quarterly
-
-### Backup Strategy:
-- Database: Daily automated backups (Azure SQL)
-- Files: Sync uploads to Azure Blob Storage
-- Configuration: Document all settings
-
----
-
-## ?? SUPPORT & TROUBLESHOOTING
-
-### Common Issues
-
-**Database Connection Failed:**
-```bash
-# Check connection string format
-# Verify firewall rules in Azure SQL
-# Test connection from App Service
-```
-
-**File Upload Errors:**
-```bash
-# Check folder permissions
-# Verify file size limits in IIS/Kestrel
-# Review logs in Application Insights
-```
-
-**Authentication Issues:**
-```bash
-# Verify Identity configuration
-# Check cookie settings
-# Clear browser cache
-```
-
----
-
-## ? PRODUCTION READINESS SCORE: 95/100
-
-### Completed:
-? Security hardening
-? Authorization fixes
-? File upload security
-? Rate limiting
-? Logging & monitoring
-? Database optimization
-? HTTPS enforcement
-? Input validation
-
-### Recommended Enhancements (Optional):
-- [ ] Implement real email service (SendGrid/SMTP)
-- [ ] Add two-factor authentication
-- [ ] Move files to Azure Blob Storage
-- [ ] Add Redis caching
-- [ ] Implement CDN for static assets
-- [ ] Add automated tests
-- [ ] Set up CI/CD pipeline
-- [ ] Add backup automation
-
----
-
-**Project is now production-ready and secure! ??**
+Keep the previous `app/` folder. If a release fails, put it back and restart. Restore the database
+backup only if the older version cannot run on the new schema. The `CollegeId` change only adds a
+column, so the previous version still runs, but without the one-college limit.

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -49,7 +49,7 @@ namespace Document.Repository.Controllers
         }
 
         // GET: Tags/Create
-        [Authorize(Roles = "Admin,SuperAdmin,CollegeAdmin")]
+        [Authorize(Roles = "Admin,SuperAdmin")]
         public IActionResult Create()
         {
             ViewData["TagCategoryId"] = new SelectList(_context.TagCategories, "Id", "Label");
@@ -61,7 +61,7 @@ namespace Document.Repository.Controllers
         // For more details, see http://go.microsoft.com/fwlink/?LinkId=317598.
         [HttpPost]
         [ValidateAntiForgeryToken]
-        [Authorize(Roles = "Admin,SuperAdmin,CollegeAdmin")]
+        [Authorize(Roles = "Admin,SuperAdmin")]
         public async Task<IActionResult> Create([Bind("Id,Name,Description,TagCategoryId")] Tag tag)
         {
             if (tag.TagCategoryId == 0 || !_context.TagCategories.Any(c => c.Id == tag.TagCategoryId))
@@ -79,7 +79,7 @@ namespace Document.Repository.Controllers
         }
 
         // GET: Tags/Edit/5
-        [Authorize(Roles = "Admin,SuperAdmin,CollegeAdmin")]
+        [Authorize(Roles = "Admin,SuperAdmin")]
         public async Task<IActionResult> Edit(int? id)
         {
             if (id == null)
@@ -101,7 +101,7 @@ namespace Document.Repository.Controllers
         // For more details, see http://go.microsoft.com/fwlink/?LinkId=317598.
         [HttpPost]
         [ValidateAntiForgeryToken]
-        [Authorize(Roles = "Admin,SuperAdmin,CollegeAdmin")]
+        [Authorize(Roles = "Admin,SuperAdmin")]
         public async Task<IActionResult> Edit(int id, [Bind("Id,Name,Description,TagCategoryId")] Tag tag)
         {
             if (tag.TagCategoryId == 0 || !_context.TagCategories.Any(c => c.Id == tag.TagCategoryId))
@@ -137,31 +137,11 @@ namespace Document.Repository.Controllers
             return View(tag);
         }
 
-        // GET: Tags/Delete/5
-        [Authorize(Roles = "Admin,SuperAdmin,CollegeAdmin")]
-        public async Task<IActionResult> Delete(int? id)
-        {
-            if (id == null)
-            {
-                return NotFound();
-            }
-
-            var tag = await _context.Tags
-                .Include(t => t.TagCategory)
-                .FirstOrDefaultAsync(m => m.Id == id);
-            if (tag == null)
-            {
-                return NotFound();
-            }
-
-            return View(tag);
-        }
-
         // POST: Tags/Delete/5
-        [HttpPost, ActionName("Delete")]
+        [HttpPost]
         [ValidateAntiForgeryToken]
-        [Authorize(Roles = "Admin,SuperAdmin,CollegeAdmin")]
-        public async Task<IActionResult> DeleteConfirmed(int id)
+        [Authorize(Roles = "Admin,SuperAdmin")]
+        public async Task<IActionResult> Delete(int id)
         {
             var tag = await _context.Tags.FindAsync(id);
             if (tag != null)

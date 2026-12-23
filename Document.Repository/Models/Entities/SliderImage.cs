@@ -1,4 +1,5 @@
-﻿using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Mvc.ModelBinding.Validation;
+using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 
 namespace Document.Repository.Models.Entities
@@ -12,6 +13,8 @@ namespace Document.Repository.Models.Entities
 
         public string Description { get; set; }  = string.Empty;
 
+        // Set by the server after the upload, so it is never part of the submitted form
+        [ValidateNever]
         [Required(ErrorMessage = "ImageUpload is required.")]
         public required string ImageUpload { get; set; }
 

@@ -1,20 +1,37 @@
+using System.Net;
+using System.Threading.RateLimiting;
 using Document.Repository.Data;
 using Document.Repository.Services;
-using Document.Repository.Middleware;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.UI.Services;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Hosting;
-using Microsoft.AspNetCore.Http.Features;
-using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.FileProviders;
-using System.Threading.RateLimiting;
+
+// Two 50MB PDFs per submission. Kestrel and IIS both default to about 30MB, which would
+// reject files FileService allows. web.config carries the same number for IIS.
+const long MaxRequestBytes = 100 * 1024 * 1024;
 
 var builder = WebApplication.CreateBuilder(args);
+var isDevelopment = builder.Environment.IsDevelopment();
 
-// Add services to the container.
-var connectionString = builder.Configuration.GetConnectionString("DefaultConnection") ?? throw new InvalidOperationException("Connection string 'DefaultConnection' not found.");
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    throw new InvalidOperationException("Connection string 'DefaultConnection' not found. Set ConnectionStrings__DefaultConnection.");
+}
+
+// Password reset and confirmation links are built from the Host header, so an open host
+// list lets an attacker have the app email links that point at their own site.
+var allowedHosts = builder.Configuration["AllowedHosts"];
+if (!isDevelopment && (string.IsNullOrWhiteSpace(allowedHosts) || allowedHosts.Split(';').Any(h => h.Trim() == "*")))
+{
+    throw new InvalidOperationException("AllowedHosts must list this site's host names, for example library.example.edu.np.");
+}
 
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
     options.UseSqlServer(connectionString, sqlOptions =>
@@ -25,7 +42,10 @@ builder.Services.AddDbContext<ApplicationDbContext>(options =>
             errorNumbersToAdd: null);
     }));
 
-builder.Services.AddDatabaseDeveloperPageExceptionFilter();
+if (isDevelopment)
+{
+    builder.Services.AddDatabaseDeveloperPageExceptionFilter();
+}
 
 // Configure Identity with strong password requirements
 builder.Services.AddIdentity<ApplicationUser, IdentityRole>(options =>
@@ -46,10 +66,10 @@ builder.Services.AddIdentity<ApplicationUser, IdentityRole>(options =>
     // User settings
     options.User.RequireUniqueEmail = true;
 
-    // In Development, IEmailSender is a no-op, so requiring confirmation would leave
-    // every newly registered account unable to ever sign in.
-    options.SignIn.RequireConfirmedAccount = !builder.Environment.IsDevelopment();
-    options.SignIn.RequireConfirmedEmail = !builder.Environment.IsDevelopment();
+    // Development usually has no SMTP server, so requiring confirmation there would leave
+    // every newly registered account unable to sign in.
+    options.SignIn.RequireConfirmedAccount = !isDevelopment;
+    options.SignIn.RequireConfirmedEmail = !isDevelopment;
 })
 .AddEntityFrameworkStores<ApplicationDbContext>()
 .AddDefaultTokenProviders()
@@ -57,11 +77,10 @@ builder.Services.AddIdentity<ApplicationUser, IdentityRole>(options =>
 
 // HTTPS-only cookies everywhere except Development, where the "http" launch
 // profile has no HTTPS endpoint and antiforgery throws on every page with a form.
-var cookieSecurePolicy = builder.Environment.IsDevelopment()
+var cookieSecurePolicy = isDevelopment
     ? CookieSecurePolicy.SameAsRequest
     : CookieSecurePolicy.Always;
 
-// Configure cookie settings
 builder.Services.ConfigureApplicationCookie(options =>
 {
     options.Cookie.HttpOnly = true;
@@ -73,28 +92,29 @@ builder.Services.ConfigureApplicationCookie(options =>
     options.AccessDeniedPath = "/Identity/Account/AccessDenied";
 });
 
-// Configure file upload limits
-builder.Services.Configure<FormOptions>(options =>
+// Keys that protect login cookies and emailed links. If they are lost, everyone is signed out.
+var dataProtection = builder.Services.AddDataProtection().SetApplicationName("fwu-e-library");
+var keysPath = builder.Configuration["DataProtection:KeysPath"];
+if (!string.IsNullOrWhiteSpace(keysPath))
 {
-    options.MultipartBodyLengthLimit = 52428800; // 50MB
-    options.ValueLengthLimit = int.MaxValue;
-});
+    dataProtection.PersistKeysToFileSystem(
+        Directory.CreateDirectory(Path.GetFullPath(keysPath, builder.Environment.ContentRootPath)));
+}
 
-// Add antiforgery
+builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = MaxRequestBytes);
+builder.Services.Configure<IISServerOptions>(options => options.MaxRequestBodySize = MaxRequestBytes);
+builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = MaxRequestBytes);
+
 builder.Services.AddAntiforgery(options =>
 {
     options.HeaderName = "X-CSRF-TOKEN";
     options.Cookie.SecurePolicy = cookieSecurePolicy;
 });
 
-// Add response compression
 builder.Services.AddResponseCompression(options =>
 {
     options.EnableForHttps = true;
 });
-
-// Add memory cache for performance
-builder.Services.AddMemoryCache();
 
 builder.Services.AddRazorPages();
 builder.Services.AddControllersWithViews(options =>
@@ -103,94 +123,127 @@ builder.Services.AddControllersWithViews(options =>
     options.Filters.Add(new Microsoft.AspNetCore.Mvc.AutoValidateAntiforgeryTokenAttribute());
 });
 
+builder.Services.AddSingleton<FileStorage>();
 builder.Services.AddScoped<IFileService, FileService>();
-builder.Services.AddTransient<IEmailSender, Document.Repository.Services.NoOpEmailSender>();
+builder.Services.AddScoped<ICollegeScopeProvider, CollegeScopeProvider>();
+builder.Services.AddHealthChecks().AddCheck<DatabaseHealthCheck>("database");
 
-// Configure for reverse proxy (Azure/IIS)
+if (isDevelopment && string.IsNullOrWhiteSpace(builder.Configuration["Email:Host"]))
+{
+    builder.Services.AddTransient<IEmailSender, DevelopmentEmailSender>();
+}
+else
+{
+    // Fails at startup when settings are missing: without email nobody can confirm an account.
+    builder.Services.AddOptions<EmailOptions>()
+        .BindConfiguration("Email")
+        .ValidateDataAnnotations()
+        .ValidateOnStart();
+    builder.Services.AddTransient<IEmailSender, SmtpEmailSender>();
+}
+
+// Only listed proxies may set the client IP and scheme. Loopback is trusted by default,
+// which covers IIS and a proxy on the same machine.
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+
+    foreach (var proxy in builder.Configuration.GetSection("ReverseProxy:KnownProxies").Get<string[]>() ?? [])
+    {
+        options.KnownProxies.Add(IPAddress.Parse(proxy));
+    }
+
+    foreach (var network in builder.Configuration.GetSection("ReverseProxy:KnownNetworks").Get<string[]>() ?? [])
+    {
+        options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse(network));
+    }
 });
 
-// Rate limiting, per client IP. Replaces a hand-rolled middleware that
-// full-scanned its tracking dictionary on every request. The old limit of
-// 100/min was only ever calibrated against a counter that also counted
-// every CSS/JS/font request, so 100 requests was really ~9 page views.
+// Rate limiting, per client IP. A campus network can put many people behind one IP, so
+// both limits are configurable; account lockout covers guessing against a single account.
+var requestsPerMinute = builder.Configuration.GetValue("RateLimiting:RequestsPerMinute", 300);
+var accountPostsPerMinute = builder.Configuration.GetValue("RateLimiting:AccountPostsPerMinute", 30);
+string[] throttledAccountPages =
+[
+    "/Identity/Account/Login",
+    "/Identity/Account/LoginWith2fa",
+    "/Identity/Account/LoginWithRecoveryCode",
+    "/Identity/Account/Register",
+    "/Identity/Account/ForgotPassword",
+    "/Identity/Account/ResetPassword",
+    "/Identity/Account/ResendEmailConfirmation"
+];
+
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
 
+    static string ClientIp(HttpContext context) => context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
     options.AddPolicy("per-ip", httpContext =>
-        RateLimitPartition.GetFixedWindowLimiter(
-            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-            factory: _ => new FixedWindowRateLimiterOptions
+        RateLimitPartition.GetFixedWindowLimiter(ClientIp(httpContext), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = requestsPerMinute,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0
+        }));
+
+    options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+    {
+        var path = httpContext.Request.Path.Value?.TrimEnd('/');
+        return HttpMethods.IsPost(httpContext.Request.Method)
+            && throttledAccountPages.Contains(path, StringComparer.OrdinalIgnoreCase)
+            ? RateLimitPartition.GetFixedWindowLimiter(ClientIp(httpContext), _ => new FixedWindowRateLimiterOptions
             {
-                PermitLimit = 300,
+                PermitLimit = accountPostsPerMinute,
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0
-            }));
+            })
+            : RateLimitPartition.GetNoLimiter("unlimited");
+    });
 });
 
 var app = builder.Build();
 
-// Use forwarded headers for reverse proxy
 app.UseForwardedHeaders();
 
-// Add global exception handler
-app.UseMiddleware<GlobalExceptionHandler>();
-
-// Add security headers
+// Written as the response starts, so they also survive the exception handler, which
+// clears any headers set earlier.
 app.Use(async (context, next) =>
 {
-    context.Response.Headers.Add("X-Content-Type-Options", "nosniff");
-    // SAMEORIGIN, not DENY: the in-app PDF viewers (the #pdfModal iframe and
-    // the notice <embed>) frame our own PDFs. DENY - and frame-ancestors
-    // 'none' below - made the browser refuse to render them, so the modal
-    // opened blank. Same-origin framing still blocks clickjacking.
-    context.Response.Headers.Add("X-Frame-Options", "SAMEORIGIN");
-    context.Response.Headers.Add("X-XSS-Protection", "1; mode=block");
-    context.Response.Headers.Add("Referrer-Policy", "strict-origin-when-cross-origin");
-    context.Response.Headers.Add("Permissions-Policy", "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()");
-    
-    // Content Security Policy
-    if (!context.Request.Path.StartsWithSegments("/Identity"))
+    var isIdentityPage = context.Request.Path.StartsWithSegments("/Identity");
+
+    context.Response.OnStarting(() =>
     {
-        context.Response.Headers.Add("Content-Security-Policy",
-            "default-src 'self'; " +
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
-            "style-src 'self' 'unsafe-inline'; " +
-            "img-src 'self' data: https:; " +
-            "font-src 'self' data:; " +
-            "connect-src 'self'; " +
-            "frame-ancestors 'self';");
-    }
-    
+        var headers = context.Response.Headers;
+        headers["X-Content-Type-Options"] = "nosniff";
+        // SAMEORIGIN, not DENY: the in-app PDF viewers (the #pdfModal iframe and
+        // the notice <embed>) frame our own PDFs. DENY - and frame-ancestors
+        // 'none' below - made the browser refuse to render them, so the modal
+        // opened blank. Same-origin framing still blocks clickjacking.
+        headers["X-Frame-Options"] = "SAMEORIGIN";
+        headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
+        headers["Permissions-Policy"] = "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()";
+
+        if (!isIdentityPage)
+        {
+            headers["Content-Security-Policy"] =
+                "default-src 'self'; " +
+                "script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
+                "style-src 'self' 'unsafe-inline'; " +
+                "img-src 'self' data: https:; " +
+                "font-src 'self' data:; " +
+                "connect-src 'self'; " +
+                "frame-ancestors 'self';";
+        }
+
+        return Task.CompletedTask;
+    });
+
     await next();
 });
 
-// MapStaticAssets() serves from the build-time static assets manifest, not by
-// scanning the web root at runtime. Files written by FileService at upload time
-// have no manifest entry, so every newly uploaded PDF 404'd. Serve the four
-// runtime upload folders off disk instead - scoped to those folders so /lib,
-// /css and the fingerprinted assets still fall through to MapStaticAssets, and
-// registered after UseResponseCompression() so they stay compressed.
-
-// Seeding Roles
-using (var scope = app.Services.CreateScope())
-{
-    var services = scope.ServiceProvider;
-    try
-    {
-        await RoleSeeder.SeedRolesAsync(services);
-    }
-    catch (Exception ex)
-    {
-        Console.WriteLine($"Error occurred seeding roles: {ex.Message}");
-    }
-}
-
-// Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
+if (isDevelopment)
 {
     app.UseMigrationsEndPoint();
     app.UseDeveloperExceptionPage();
@@ -202,19 +255,25 @@ else
     app.UseHsts();
 }
 
+app.UseStatusCodePagesWithReExecute("/Home/HttpStatus/{0}");
+
+// Ahead of the HTTPS redirect, because load balancers usually probe over plain HTTP.
+// "live" says the process is up; "ready" also needs the database.
+app.UseHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
+app.UseHealthChecks("/health/ready");
+
 app.UseHttpsRedirection();
 app.UseResponseCompression();
 
-// Uploads, notices, slider images and user avatars. These are the only folders
-// written at runtime, and MapStaticAssets() knows nothing about them until the
-// next build. Placed before UseRouting() so a large PDF fetch short-circuits
-// ahead of the per-IP rate limit rather than spending a page view.
-foreach (var uploadFolder in new[] { "uploads", "notice", "SliderImages", "images/user" })
+// MapStaticAssets() only knows files that existed at build time, so folders written at
+// runtime are served from disk. Placed before UseRouting() so these files do not spend
+// the per-IP request budget. Project PDFs in /uploads are deliberately absent: they go
+// through FilesController, which checks who may read them.
+var storage = app.Services.GetRequiredService<FileStorage>();
+foreach (var uploadFolder in new[] { "uploads/thumbnails", "notice", "SliderImages", "images/user" })
 {
-    var folderPath = Path.Combine(app.Environment.WebRootPath, uploadFolder);
-    // Create it if missing: PhysicalFileProvider needs the folder to exist, and
-    // skipping it would 404 every upload until the next restart.
-    Directory.CreateDirectory(folderPath);
+    // PhysicalFileProvider needs the folder to exist.
+    var folderPath = Directory.CreateDirectory(Path.Combine(storage.RootPath, uploadFolder)).FullName;
     app.UseStaticFiles(new StaticFileOptions
     {
         FileProvider = new PhysicalFileProvider(folderPath),
@@ -241,27 +300,19 @@ app.MapControllerRoute(
     .WithStaticAssets()
     .RequireRateLimiting("per-ip");
 
-app.MapControllerRoute(
-    name: "Profile",
-    pattern: "{controller=Admin}/{action=Profile}")
-    .WithStaticAssets()
-    .RequireRateLimiting("per-ip");
-
-app.MapControllerRoute(
-    name: "Listing",
-    pattern: "{controller=Home}/{action=Listing}")
-    .WithStaticAssets()
-    .RequireRateLimiting("per-ip");
-
-app.MapControllerRoute(
-    name: "Notice",
-    pattern: "{controller=Home}/{action=Notice}")
-    .WithStaticAssets()
-    .RequireRateLimiting("per-ip");
-
-
-
-
 app.MapRazorPages().RequireRateLimiting("per-ip");
+
+using (var scope = app.Services.CreateScope())
+{
+    try
+    {
+        await RoleSeeder.SeedAsync(scope.ServiceProvider, app.Configuration, app.Logger);
+    }
+    catch (Exception ex)
+    {
+        // Keep running: /health/ready reports the database problem.
+        app.Logger.LogError(ex, "Seeding roles failed. Check the database connection and that migrations have been applied.");
+    }
+}
 
 app.Run();

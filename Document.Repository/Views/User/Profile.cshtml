@@ -1,4 +1,4 @@
-﻿@model Document.Repository.ViewModels.ProfileViewModel
+@model Document.Repository.ViewModels.ProfileViewModel
 
 @{
     Layout = "_UserLayout";
@@ -172,7 +172,7 @@
                             </span>
 
                             <div class="btn-group">
-                                @if (project.Status != Document.Repository.Models.Entities.ProjectStatus.Approved)
+                                @if (project.Status is not (Document.Repository.Models.Entities.ProjectStatus.Approved or Document.Repository.Models.Entities.ProjectStatus.Published))
                                 {
                                     <a class="btn btn-sm btn-outline-primary" asp-controller="Projects" asp-action="Edit" asp-route-id="@project.Id">
                                         <i class="fas fa-edit"></i> Edit
